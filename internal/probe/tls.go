@@ -122,8 +122,9 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, opts Op
 	}
 
 	tlsConn := tls.Client(rawConn, session.config)
+	handshakeStart := time.Now()
 	handshakeErr := tlsConn.HandshakeContext(dialCtx)
-	stage.DurationMs = elapsedMs(start)
+	stage.DurationMs = elapsedMs(handshakeStart)
 
 	req, sent, cas := session.snapshot()
 	stage.ClientCertRequested = req

@@ -217,6 +217,31 @@ func RunHTTP(
 		}
 	}
 
+	if finalResp.StatusCode == http.StatusBadRequest && tlsStage != nil {
+		requested, sent, cas := tlsStage.ClientCertRequested, tlsStage.ClientCertSent, tlsStage.AcceptableCAs
+		if tlsSession != nil {
+			sReq, sSent, sCas := tlsSession.snapshot()
+			if sReq {
+				requested, sent, cas = sReq, sSent, sCas
+			}
+		}
+		lowerBody := strings.ToLower(string(bodySnippet))
+		if requested && !sent && (strings.Contains(lowerBody, "no required ssl certificate was sent") || strings.Contains(lowerBody, "ssl certificate error")) {
+			tlsStage.Status = diag.StatusFail
+			tlsStage.Verified = false
+			tlsStage.ClientCertRequested = true
+			tlsStage.AcceptableCAs = cas
+			tlsStage.ErrorKind = "mtls_required"
+			tlsStage.Error = "server rejected missing client certificate (HTTP 400)"
+
+			stage.Status = diag.StatusFail
+			stage.ErrorKind = "mtls_http_rejected"
+			stage.Error = fmt.Sprintf("HTTP %d (%s): missing client certificate", finalResp.StatusCode, finalResp.Status)
+			stage.DurationMs = elapsedMs(start)
+			return stage, timings
+		}
+	}
+
 	if finalResp.StatusCode >= 400 {
 		stage.Status = diag.StatusFail
 		stage.ErrorKind = "http_status_error"

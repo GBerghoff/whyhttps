@@ -352,6 +352,28 @@ func TestLoopbackMTLS12And13(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("nginx-style HTTP 400 missing client cert returns exit 5 mtls_required", func(t *testing.T) {
+		port, stop := startTLSServer(t, &tls.Config{
+			Certificates: []tls.Certificate{pki.tlsCert(t, serverLeaf, serverKey, pki.IntermediateCert)},
+			ClientAuth:   tls.RequestClientCert,
+			ClientCAs:    pki.RootPool,
+		}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, "<html><body>400 No required SSL certificate was sent</body></html>")
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer stop()
+
+		rep := Run(context.Background(), "https://127.0.0.1:"+port, baseTestOpts(t, pki))
+		if rep.ExitCode != diag.ExitTLS || rep.RootCauseCode != "mtls_required" {
+			t.Fatalf("nginx HTTP 400 mTLS: got exit=%d code=%q (%s), want 5/mtls_required",
+				rep.ExitCode, rep.RootCauseCode, rep.RootCause)
+		}
+	})
 }
 
 func TestLoopbackTCPProxyHTTPAndCORS(t *testing.T) {
