@@ -236,6 +236,7 @@ func buildDiagnosticHTTPClient(
 ) *http.Client {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
+		ForceAttemptHTTP2: true,
 	}
 
 	if proxy != nil && proxy.Active && proxy.ParsedURL != nil {
