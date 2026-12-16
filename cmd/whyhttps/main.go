@@ -2,10 +2,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +27,7 @@ var version = "dev"
 type cliFlags struct {
 	jsonOut         bool
 	shortOut        bool
+	mdOut           bool
 	tuiMode         bool
 	compareURL      string
 	timeout         time.Duration
@@ -43,7 +47,11 @@ type cliFlags struct {
 	warnDays        int
 	ipv4Only        bool
 	ipv6Only        bool
+	proxyURL        string
 	noProxy         bool
+	checkOCSP       bool
+	inputFile       string
+	concurrency     int
 	noColor         bool
 	showVersion     bool
 }
@@ -72,25 +80,29 @@ func execute(args []string) int {
 		Short: "Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or misbehaving",
 		Long: `whyhttps diagnoses HTTPS and HTTP endpoints in a single pass across local
 overrides, DNS/Happy-Eyeballs IPv4 vs IPv6, TCP/proxy tunneling, TLS and X.509
-chain presentation, HTTP redirects, and CORS preflight rules.
+chain presentation, optional OCSP revocation, HTTP redirects, and CORS preflight rules.
 
 Examples:
   whyhttps https://api.example.com
   whyhttps api.example.com:8443 --short
   whyhttps https://api.example.com --json
+  whyhttps https://api.example.com --md
+  whyhttps https://api.example.com --ocsp --proxy socks5h://127.0.0.1:1080
   whyhttps https://api.example.com --origin https://app.example.com --cors-method POST
   whyhttps https://api.example.com --tui --compare https://staging.example.com
+  whyhttps --input targets.txt --concurrency 5 --md
+  whyhttps demo
 
 Exit Codes:
   0  OK (endpoint reachable and verified, no warnings)
   1  OK with warnings (expiring cert, IPv6 fallback/blackhole, chain order, hosts override)
   2  Usage error or invalid target URL / conflicting flags
   3  DNS resolution failure (NXDOMAIN, timeout, no records)
-  4  TCP or proxy connection failure (refused, timeout, 407 proxy auth)
-  5  TLS or certificate failure (missing intermediate, expired, wrong SAN, untrusted CA, mTLS)
+  4  TCP or proxy connection failure (refused, timeout, 407/SOCKS5 auth)
+  5  TLS or certificate failure (missing intermediate, expired, revoked, wrong SAN, untrusted CA, mTLS)
   6  HTTP 4xx/5xx error or redirect loop
   7  CORS preflight (OPTIONS) failure`,
-		Args:          cobra.MaximumNArgs(1),
+		Args:          cobra.ArbitraryArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, posArgs []string) error {
@@ -98,11 +110,21 @@ Exit Codes:
 				fmt.Printf("whyhttps %s\n", version)
 				return nil
 			}
-			if len(posArgs) == 0 {
+			targets, err := collectTargets(posArgs, f.inputFile)
+			if err != nil {
+				return exitError{code: diag.ExitUsage, err: err}
+			}
+			if len(targets) == 0 {
+				if f.inputFile != "" {
+					return exitError{code: diag.ExitUsage, err: errors.New("no targets found in --input")}
+				}
 				_ = cmd.Help()
 				return exitError{code: diag.ExitUsage, err: errors.New("missing target URL or host")}
 			}
-			return runDiagnostic(posArgs[0], f)
+			if len(targets) > 1 || f.inputFile != "" {
+				return runBatch(targets, f)
+			}
+			return runDiagnostic(targets[0], f)
 		},
 	}
 
@@ -128,6 +150,7 @@ Exit Codes:
 	pf := rootCmd.PersistentFlags()
 	pf.BoolVar(&f.jsonOut, "json", false, "Output deterministic JSON report")
 	pf.BoolVarP(&f.shortOut, "short", "s", false, "Output a compact 4-5 line causal verdict")
+	pf.BoolVar(&f.mdOut, "md", false, "Output GitHub-flavored Markdown report")
 	pf.BoolVar(&f.tuiMode, "tui", false, "Open the interactive terminal UI inspector")
 	pf.StringVar(&f.compareURL, "compare", "", "Second URL/host to compare side by side")
 	pf.DurationVar(&f.timeout, "timeout", 10*time.Second, "Timeout per diagnostic stage")
@@ -147,11 +170,15 @@ Exit Codes:
 	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days")
 	pf.BoolVarP(&f.ipv4Only, "ipv4", "4", false, "Resolve and probe IPv4 only")
 	pf.BoolVarP(&f.ipv6Only, "ipv6", "6", false, "Resolve and probe IPv6 only")
+	pf.StringVar(&f.proxyURL, "proxy", "", "Use explicit proxy URL (http://, https://, socks5://, socks5h://)")
 	pf.BoolVar(&f.noProxy, "no-proxy", false, "Ignore HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables")
+	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder for revocation status")
+	pf.StringVar(&f.inputFile, "input", "", "Read target URLs/hosts from file or '-' for stdin")
+	pf.IntVar(&f.concurrency, "concurrency", 5, "Max concurrent targets in batch mode")
 	pf.BoolVar(&f.noColor, "no-color", false, "Disable ANSI color output")
 	pf.BoolVarP(&f.showVersion, "version", "v", false, "Print version information")
 
-	rootCmd.AddCommand(tuiCmd, versionCmd)
+	rootCmd.AddCommand(tuiCmd, newDemoCmd(&f), versionCmd)
 	rootCmd.SetArgs(args)
 
 	err := rootCmd.Execute()
@@ -177,12 +204,8 @@ Exit Codes:
 	return diag.ExitUsage
 }
 
-func runDiagnostic(rawTarget string, f cliFlags) error {
-	if err := validateFlags(f); err != nil {
-		return exitError{code: diag.ExitUsage, err: err}
-	}
-
-	opts := probe.Options{
+func toProbeOptions(f cliFlags) probe.Options {
+	return probe.Options{
 		Timeout:         f.timeout,
 		Method:          f.method,
 		Headers:         f.headers,
@@ -200,9 +223,54 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 		WarnDays:        f.warnDays,
 		IPv4Only:        f.ipv4Only,
 		IPv6Only:        f.ipv6Only,
+		ProxyURL:        f.proxyURL,
 		NoProxy:         f.noProxy,
+		CheckOCSP:       f.checkOCSP,
+	}
+}
+
+func runBatch(targets []string, f cliFlags) error {
+	if err := validateFlags(f); err != nil {
+		return exitError{code: diag.ExitUsage, err: err}
+	}
+	if f.compareURL != "" {
+		return exitError{code: diag.ExitUsage, err: errors.New("--compare cannot be used with multiple targets or --input")}
+	}
+	if f.tuiMode {
+		return exitError{code: diag.ExitUsage, err: errors.New("--tui cannot be used in batch mode")}
 	}
 
+	opts := toProbeOptions(f)
+	noColor := ui.ShouldDisableColor(f.noColor, os.Stdout)
+	batch := probe.RunBatch(context.Background(), targets, opts, f.concurrency)
+
+	switch {
+	case f.jsonOut:
+		data, err := render.RenderBatchJSON(batch)
+		if err != nil {
+			return exitError{code: diag.ExitUsage, err: err}
+		}
+		_, _ = os.Stdout.Write(data)
+	case f.mdOut:
+		fmt.Print(render.RenderBatchMarkdown(batch))
+	case f.shortOut:
+		fmt.Print(render.RenderBatchShort(batch, noColor))
+	default:
+		fmt.Print(render.RenderBatchCLI(batch, noColor))
+	}
+
+	if batch.ExitCode != diag.ExitOK {
+		return exitError{code: batch.ExitCode}
+	}
+	return nil
+}
+
+func runDiagnostic(rawTarget string, f cliFlags) error {
+	if err := validateFlags(f); err != nil {
+		return exitError{code: diag.ExitUsage, err: err}
+	}
+
+	opts := toProbeOptions(f)
 	noColor := ui.ShouldDisableColor(f.noColor, os.Stdout)
 
 	if f.tuiMode {
@@ -237,13 +305,16 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 		wg.Wait()
 
 		cmp := diag.Compare(primary, secondary)
-		if f.jsonOut {
+		switch {
+		case f.jsonOut:
 			data, err := render.RenderCompareJSON(cmp)
 			if err != nil {
 				return exitError{code: diag.ExitUsage, err: err}
 			}
 			_, _ = os.Stdout.Write(data)
-		} else {
+		case f.mdOut:
+			fmt.Print(render.RenderCompareMarkdown(cmp))
+		default:
 			fmt.Print(render.RenderCompare(cmp, noColor))
 		}
 		if cmp.ExitCode != diag.ExitOK {
@@ -260,6 +331,8 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 			return exitError{code: diag.ExitUsage, err: err}
 		}
 		_, _ = os.Stdout.Write(data)
+	case f.mdOut:
+		fmt.Print(render.RenderMarkdown(rep))
 	case f.shortOut:
 		fmt.Print(render.RenderShort(rep, noColor))
 	default:
@@ -273,14 +346,27 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 }
 
 func validateFlags(f cliFlags) error {
-	if f.tuiMode && (f.jsonOut || f.shortOut) {
-		return errors.New("--tui cannot be combined with --json or --short")
+	modeCount := 0
+	if f.jsonOut {
+		modeCount++
 	}
-	if f.jsonOut && f.shortOut {
-		return errors.New("--json and --short cannot be used together")
+	if f.shortOut {
+		modeCount++
+	}
+	if f.mdOut {
+		modeCount++
+	}
+	if f.tuiMode {
+		modeCount++
+	}
+	if modeCount > 1 {
+		return errors.New("--json, --short, --md, and --tui are mutually exclusive")
 	}
 	if f.ipv4Only && f.ipv6Only {
 		return errors.New("-4/--ipv4 and -6/--ipv6 cannot be used together")
+	}
+	if f.proxyURL != "" && f.noProxy {
+		return errors.New("--proxy and --no-proxy cannot be used together")
 	}
 	if (f.clientCertFile != "") != (f.clientKeyFile != "") {
 		return errors.New("both --cert and --key must be specified together")
@@ -288,7 +374,47 @@ func validateFlags(f cliFlags) error {
 	if f.timeout <= 0 {
 		return errors.New("--timeout must be positive")
 	}
+	if f.concurrency < 1 {
+		return errors.New("--concurrency must be at least 1")
+	}
 	return nil
+}
+
+func collectTargets(posArgs []string, inputFile string) ([]string, error) {
+	targets := make([]string, 0, len(posArgs))
+	for _, a := range posArgs {
+		if trimmed := strings.TrimSpace(a); trimmed != "" {
+			targets = append(targets, trimmed)
+		}
+	}
+	if inputFile == "" {
+		return targets, nil
+	}
+
+	var r io.Reader
+	if inputFile == "-" {
+		r = os.Stdin
+	} else {
+		f, err := os.Open(inputFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open --input %q: %w", inputFile, err)
+		}
+		defer func() { _ = f.Close() }()
+		r = f
+	}
+
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		targets = append(targets, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("failed reading --input %q: %w", inputFile, err)
+	}
+	return targets, nil
 }
 
 func emitJSONUsageError(err error) {

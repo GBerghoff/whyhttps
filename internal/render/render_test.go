@@ -86,3 +86,49 @@ func TestRenderCLIAndShortNoColor(t *testing.T) {
 		t.Fatalf("RenderShort too long (%d lines):\n%s", len(lines), shortOut)
 	}
 }
+
+func TestRenderMarkdownAndBatchFormats(t *testing.T) {
+	r := sampleReport()
+	md := RenderMarkdown(r)
+	for _, want := range []string{"## whyhttps:", "**Verdict:**", "| Stage | Status | Details |", "### Certificate Chain", "### Timings"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("RenderMarkdown missing %q:\n%s", want, md)
+		}
+	}
+
+	okRep := &diag.Report{
+		SchemaVersion: diag.SchemaVersion,
+		Target:        diag.TargetSummary{Raw: "https://ok.internal", URL: "https://ok.internal"},
+		TimingsMs:     diag.TimingsMs{Total: 10.2},
+	}
+	diag.Synthesize(okRep)
+
+	cmp := diag.Compare(okRep, r)
+	cmpMD := RenderCompareMarkdown(cmp)
+	if !strings.Contains(cmpMD, "## whyhttps compare") || !strings.Contains(cmpMD, "| Field | Primary | Compare | Changed |") {
+		t.Fatalf("RenderCompareMarkdown unexpected:\n%s", cmpMD)
+	}
+
+	batch := diag.NewBatchReport([]*diag.Report{okRep, r})
+	batchMD := RenderBatchMarkdown(batch)
+	if !strings.Contains(batchMD, "## whyhttps batch") || !strings.Contains(batchMD, "missing_intermediate") {
+		t.Fatalf("RenderBatchMarkdown unexpected:\n%s", batchMD)
+	}
+	batchCLI := RenderBatchCLI(batch, true)
+	if strings.Contains(batchCLI, "\x1b[") || !strings.Contains(batchCLI, "2 total") {
+		t.Fatalf("RenderBatchCLI unexpected:\n%s", batchCLI)
+	}
+	batchShort := RenderBatchShort(batch, true)
+	if len(strings.Split(strings.TrimSpace(batchShort), "\n")) != 2 {
+		t.Fatalf("RenderBatchShort unexpected:\n%s", batchShort)
+	}
+
+	jsonBytes, err := RenderBatchJSON(batch)
+	if err != nil {
+		t.Fatalf("RenderBatchJSON: %v", err)
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal(jsonBytes, &arr); err != nil || len(arr) != 2 {
+		t.Fatalf("expected 2-element JSON array, got err=%v raw=%s", err, jsonBytes)
+	}
+}

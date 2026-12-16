@@ -272,6 +272,16 @@ func renderTLSStage(b *strings.Builder, tls *diag.TLSStage, th ui.Theme) {
 	for _, issue := range tls.PresentationIssues {
 		fmt.Fprintf(b, "      chain finding [%s]: %s\n", issue.Code, issue.Detail)
 	}
+	if tls.OCSP != nil {
+		fmt.Fprintf(b, "      ocsp (%s): %s", tls.OCSP.ResponderURL, tls.OCSP.Status)
+		if tls.OCSP.RevocationReason != "" {
+			fmt.Fprintf(b, " (%s)", tls.OCSP.RevocationReason)
+		}
+		if tls.OCSP.Error != "" {
+			fmt.Fprintf(b, " (%s)", tls.OCSP.Error)
+		}
+		b.WriteString("\n")
+	}
 	if tls.Error != "" {
 		fmt.Fprintf(b, "      error: %s\n", tls.Error)
 	}
@@ -368,4 +378,32 @@ func truncate(s string, maxLen int) string {
 		return s[:maxLen]
 	}
 	return s[:maxLen-3] + "..."
+}
+
+// RenderBatchCLI formats a multi-target batch summary table and failure notes.
+func RenderBatchCLI(batch *diag.BatchReport, noColor bool) string {
+	if batch == nil {
+		return ""
+	}
+	th := ui.NewTheme(noColor)
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "%s  batch (%d total: %d ok, %d warn, %d fail | exit=%d)\n\n",
+		th.Title.Render("whyhttps"), batch.Total, batch.OK, batch.Warn, batch.Fail, batch.ExitCode)
+	fmt.Fprintf(&b, "  %-36s %-14s %-22s %9s  %s\n", "TARGET", "VERDICT", "CODE", "TOTAL", "CAUSE")
+	fmt.Fprintf(&b, "  %s\n", th.Divider.Render(strings.Repeat("-", 104)))
+
+	for _, r := range batch.Results {
+		if r == nil {
+			continue
+		}
+		targetLabel := r.Target.URL
+		if targetLabel == "" {
+			targetLabel = r.Target.Raw
+		}
+		badge := formatVerdictBadge(r.Verdict, r.ExitCode, th)
+		fmt.Fprintf(&b, "  %-36s %-14s %-22s %7.1fms  %s\n",
+			truncate(targetLabel, 36), badge, truncate(r.RootCauseCode, 22), r.TimingsMs.Total, truncate(r.RootCause, 42))
+	}
+	return b.String()
 }

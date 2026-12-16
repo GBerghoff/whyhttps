@@ -32,3 +32,24 @@ func RenderShort(r *diag.Report, noColor bool) string {
 
 	return b.String()
 }
+
+// RenderBatchShort renders one compact summary line per target in a batch run.
+func RenderBatchShort(batch *diag.BatchReport, noColor bool) string {
+	if batch == nil {
+		return ""
+	}
+	th := ui.NewTheme(noColor)
+	var b strings.Builder
+	for _, r := range batch.Results {
+		if r == nil {
+			continue
+		}
+		targetLabel := r.Target.URL
+		if targetLabel == "" {
+			targetLabel = r.Target.Raw
+		}
+		fmt.Fprintf(&b, "%s  %s (%s) %.1fms\n",
+			formatVerdictBadge(r.Verdict, r.ExitCode, th), targetLabel, r.RootCauseCode, r.TimingsMs.Total)
+	}
+	return b.String()
+}

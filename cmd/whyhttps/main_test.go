@@ -232,4 +232,85 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	if code != diag.ExitCORS {
 		t.Fatalf("cors fail exit=%d, want 7", code)
 	}
+
+	// Markdown single and compare modes.
+	code, mdOut, _ := runCLI(t, bin, "https://127.0.0.1:"+badChainPort, "--cacert", badChainRoot, "--md", "--no-proxy")
+	if code != diag.ExitTLS || !strings.Contains(mdOut, "## whyhttps:") || !strings.Contains(mdOut, "missing_intermediate") {
+		t.Fatalf("md mode unexpected: code=%d out=%s", code, mdOut)
+	}
+	code, cmpMD, _ := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--md", "--no-proxy")
+	if code != diag.ExitTLS || !strings.Contains(cmpMD, "## whyhttps compare") {
+		t.Fatalf("compare md unexpected: code=%d out=%s", code, cmpMD)
+	}
+
+	// Batch mode: positional args, --input file, and stdin ('-').
+	code, batchJSON, _ := runCLI(t, bin, "https://127.0.0.1:"+okPort, "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--json", "--no-proxy", "--concurrency", "2")
+	if code != diag.ExitTLS {
+		t.Fatalf("batch positional exit=%d, want 5\nout=%s", code, batchJSON)
+	}
+	var batchArr []map[string]any
+	if err := json.Unmarshal([]byte(batchJSON), &batchArr); err != nil || len(batchArr) != 2 {
+		t.Fatalf("batch --json did not return 2-element array: err=%v out=%s", err, batchJSON)
+	}
+
+	targetsFile := filepath.Join(t.TempDir(), "targets.txt")
+	_ = os.WriteFile(targetsFile, []byte("# comment\nhttps://127.0.0.1:"+okPort+"\nhttp://127.0.0.1:"+hp+"\n"), 0o600)
+	code, batchMD, _ := runCLI(t, bin, "--input", targetsFile, "--cacert", okRoot, "--md", "--no-proxy")
+	if code != diag.ExitHTTP || !strings.Contains(batchMD, "## whyhttps batch") {
+		t.Fatalf("batch --input --md exit=%d, want 6\nout=%s", code, batchMD)
+	}
+
+	stdinCmd := exec.Command(bin, "--input", "-", "--cacert", okRoot, "--short", "--no-color", "--no-proxy")
+	stdinCmd.Stdin = strings.NewReader("https://127.0.0.1:" + okPort + "\n")
+	stdinOut, stdinErr := stdinCmd.CombinedOutput()
+	if stdinErr != nil || !strings.Contains(string(stdinOut), "healthy") {
+		t.Fatalf("stdin batch failed: err=%v out=%s", stdinErr, stdinOut)
+	}
+
+	// Proxy flag conflict validation.
+	code, _, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--proxy", "socks5://127.0.0.1:1080", "--no-proxy")
+	if code != diag.ExitUsage {
+		t.Fatalf("--proxy + --no-proxy exit=%d, want 2", code)
+	}
+}
+
+func TestCLIDemoSubcommand(t *testing.T) {
+	bin := buildBinary(t)
+
+	code, out, _ := runCLI(t, bin, "demo", "--no-color")
+	if code != 0 || !strings.Contains(out, "whyhttps demo") || !strings.Contains(out, "ocsp-revoked") {
+		t.Fatalf("demo default failed: code=%d out=%s", code, out)
+	}
+
+	code, shortOut, _ := runCLI(t, bin, "demo", "--short", "--no-color")
+	if code != 0 || !strings.Contains(shortOut, "missing-intermediate") || !strings.Contains(shortOut, "bad-cors") {
+		t.Fatalf("demo --short failed: code=%d out=%s", code, shortOut)
+	}
+
+	code, mdOut, _ := runCLI(t, bin, "demo", "--md")
+	if code != 0 || !strings.Contains(mdOut, "## whyhttps demo") || !strings.Contains(mdOut, "## whyhttps compare") {
+		t.Fatalf("demo --md failed: code=%d out=%s", code, mdOut)
+	}
+
+	code, jsonOut, _ := runCLI(t, bin, "demo", "--json")
+	if code != 0 {
+		t.Fatalf("demo --json exit=%d, want 0", code)
+	}
+	var parsed struct {
+		Scenarios []any `json:"scenarios"`
+		Compare   any   `json:"compare"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil || len(parsed.Scenarios) != 8 || parsed.Compare == nil {
+		t.Fatalf("demo --json invalid shape: err=%v out=%s", err, jsonOut)
+	}
+
+	code, singleOut, _ := runCLI(t, bin, "demo", "missing-intermediate", "--json")
+	if code != 0 || !strings.Contains(singleOut, "missing_intermediate") {
+		t.Fatalf("demo single scenario failed: code=%d out=%s", code, singleOut)
+	}
+
+	code, _, _ = runCLI(t, bin, "demo", "unknown-scenario")
+	if code != diag.ExitUsage {
+		t.Fatalf("demo unknown scenario exit=%d, want 2", code)
+	}
 }

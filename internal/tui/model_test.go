@@ -110,3 +110,47 @@ func TestModelNavigationReprobeAndCompare(t *testing.T) {
 		t.Fatal("expected quit cmd on 'q'")
 	}
 }
+
+func TestDemoModelScenarioCycling(t *testing.T) {
+	stubProbe := func(_ context.Context, raw string, _ probe.Options) *diag.Report {
+		if strings.Contains(raw, "bad") {
+			return fixtureReport(raw, diag.ExitTLS, "missing_intermediate")
+		}
+		return fixtureReport(raw, diag.ExitOK, "healthy")
+	}
+
+	scenarios := []DemoScenario{
+		{Name: "compare", PrimaryTarget: "https://ok.local", CompareTarget: "https://bad.local"},
+		{Name: "expired", PrimaryTarget: "https://bad.local"},
+	}
+
+	m := NewDemoModel(scenarios, 0, stubProbe, true)
+	initCmd := m.Init()
+	if initCmd == nil {
+		t.Fatal("expected initial probe cmd")
+	}
+	updated, _ := m.Update(initCmd())
+	m = updated.(Model)
+	if !strings.Contains(m.View().Content, "[demo: compare (1/2)]") {
+		t.Fatalf("missing demo header tag:\n%s", m.View().Content)
+	}
+
+	// Cycle forward with ']'.
+	updated, nextCmd := m.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	m = updated.(Model)
+	if nextCmd == nil || m.scenarioIdx != 1 || m.activeTab != TabOverview {
+		t.Fatalf("expected scenario 1 on TabOverview, got idx=%d tab=%v", m.scenarioIdx, m.activeTab)
+	}
+	updated, _ = m.Update(nextCmd())
+	m = updated.(Model)
+	if !strings.Contains(m.View().Content, "[demo: expired (2/2)]") {
+		t.Fatalf("missing cycled demo header:\n%s", m.View().Content)
+	}
+
+	// Cycle back with '['.
+	updated, prevCmd := m.Update(tea.KeyPressMsg{Code: '[', Text: "["})
+	m = updated.(Model)
+	if prevCmd == nil || m.scenarioIdx != 0 || m.activeTab != TabCompare {
+		t.Fatalf("expected wrap back to scenario 0 on TabCompare, got idx=%d tab=%v", m.scenarioIdx, m.activeTab)
+	}
+}

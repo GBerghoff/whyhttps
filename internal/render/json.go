@@ -28,3 +28,11 @@ func RenderJSON(r *diag.Report) ([]byte, error) {
 func RenderCompareJSON(cmp *diag.CompareReport) ([]byte, error) {
 	return JSON(cmp)
 }
+
+// RenderBatchJSON encodes batch results as a deterministic JSON array.
+func RenderBatchJSON(batch *diag.BatchReport) ([]byte, error) {
+	if batch == nil || batch.Results == nil {
+		return JSON([]*diag.Report{})
+	}
+	return JSON(batch.Results)
+}

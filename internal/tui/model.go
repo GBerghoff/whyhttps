@@ -31,8 +31,17 @@ const (
 )
 
 type probeDoneMsg struct {
+	seq       int
 	primary   *diag.Report
 	secondary *diag.Report
+}
+
+// DemoScenario defines a switchable endpoint preset in demo TUI mode.
+type DemoScenario struct {
+	Name          string
+	PrimaryTarget string
+	CompareTarget string
+	Opts          probe.Options
 }
 
 // Model implements the Bubble Tea v2 model for whyhttps.
@@ -41,6 +50,10 @@ type Model struct {
 	compareTarget string
 	opts          probe.Options
 	probeFn       ProbeFunc
+
+	scenarios   []DemoScenario
+	scenarioIdx int
+	probeSeq    int
 
 	primary   *diag.Report
 	secondary *diag.Report
@@ -88,6 +101,24 @@ func NewModel(
 	return m
 }
 
+// NewDemoModel creates a TUI model preloaded with switchable demo scenarios ('[' and ']').
+func NewDemoModel(scenarios []DemoScenario, startIdx int, probeFn ProbeFunc, noColor bool) Model {
+	if len(scenarios) == 0 {
+		return NewModel("", "", probe.Options{}, probeFn, nil, nil, noColor)
+	}
+	if startIdx < 0 || startIdx >= len(scenarios) {
+		startIdx = 0
+	}
+	sc := scenarios[startIdx]
+	m := NewModel(sc.PrimaryTarget, sc.CompareTarget, sc.Opts, probeFn, nil, nil, noColor)
+	m.scenarios = scenarios
+	m.scenarioIdx = startIdx
+	if sc.CompareTarget != "" {
+		m.activeTab = TabCompare
+	}
+	return m
+}
+
 // Init starts the initial probe when reports were not supplied upfront.
 func (m Model) Init() tea.Cmd {
 	if m.probing {
@@ -105,6 +136,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case probeDoneMsg:
+		if msg.seq != m.probeSeq {
+			return m, nil
+		}
 		m.probing = false
 		m.primary = msg.primary
 		m.secondary = msg.secondary
@@ -129,7 +163,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "r":
 			if !m.probing {
 				m.probing = true
+				m.probeSeq++
 				return m, m.runProbeCmd()
+			}
+		case "[":
+			if len(m.scenarios) > 1 {
+				return m.switchScenario(-1)
+			}
+		case "]":
+			if len(m.scenarios) > 1 {
+				return m.switchScenario(1)
 			}
 		case "tab", "right", "l":
 			m.activeTab = m.nextTab(1)
@@ -220,7 +263,12 @@ func (m Model) renderHeader() string {
 	if m.primary != nil && m.primary.Target.URL != "" {
 		targetDisplay = m.primary.Target.URL
 	}
-	return fmt.Sprintf("%s  %s  %s", m.theme.Title.Render("whyhttps"), m.theme.Value.Render(targetDisplay), status)
+	demoTag := ""
+	if len(m.scenarios) > 0 {
+		sc := m.scenarios[m.scenarioIdx]
+		demoTag = "  " + m.theme.Dim.Render(fmt.Sprintf("[demo: %s (%d/%d)]", sc.Name, m.scenarioIdx+1, len(m.scenarios)))
+	}
+	return fmt.Sprintf("%s  %s  %s%s", m.theme.Title.Render("whyhttps"), m.theme.Value.Render(targetDisplay), status, demoTag)
 }
 
 func (m Model) renderTabs() string {
@@ -238,26 +286,32 @@ func (m Model) renderTabs() string {
 }
 
 func (m Model) renderFooter() string {
-	helpText := "tab/1-5: stage | j/k: scroll | r: re-probe | ?: help | q: quit"
+	parts := []string{"tab/1-5: stage"}
 	if m.compareTarget != "" {
-		helpText = "tab/1-6/c: stage | j/k: scroll | r: re-probe | ?: help | q: quit"
+		parts[0] = "tab/1-6/c: stage"
 	}
-	return m.theme.Dim.Render(helpText)
+	if len(m.scenarios) > 1 {
+		parts = append(parts, "[ / ]: scenario")
+	}
+	parts = append(parts, "j/k: scroll", "r: re-probe", "?: help", "q: quit")
+	return m.theme.Dim.Render(strings.Join(parts, " | "))
 }
 
 func (m Model) renderHelp() string {
-	return strings.Join([]string{
+	lines := []string{
 		"Keyboard Shortcuts",
 		"",
 		"  tab / shift+tab / h / l   Switch stage tabs",
 		"  1..6                      Jump directly to a tab (6 = Compare)",
 		"  c                         Jump to Compare tab (when --compare is set)",
+		"  [ / ]                     Cycle demo scenarios (in demo --tui)",
 		"  j / k / up / down         Scroll current stage output",
 		"  pgup / pgdown             Page up/down",
 		"  r                         Re-run live diagnostic probe",
 		"  ? / esc                   Close this help view",
 		"  q / ctrl+c                Quit",
-	}, "\n")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderActiveTab() string {
@@ -404,6 +458,15 @@ func (m Model) renderTLSDetail() string {
 			fmt.Fprintf(&b, "  - [%s] %s\n", issue.Code, issue.Detail)
 		}
 	}
+	if t.OCSP != nil {
+		fmt.Fprintf(&b, "\nOCSP revocation check (%s): %s\n", t.OCSP.ResponderURL, t.OCSP.Status)
+		if t.OCSP.RevocationReason != "" {
+			fmt.Fprintf(&b, "  Reason: %s\n", t.OCSP.RevocationReason)
+		}
+		if t.OCSP.Error != "" {
+			fmt.Fprintf(&b, "  Error:  %s\n", t.OCSP.Error)
+		}
+	}
 	return b.String()
 }
 
@@ -486,14 +549,39 @@ func (m Model) nextTab(delta int) Tab {
 	return TabOverview
 }
 
+func (m Model) switchScenario(delta int) (Model, tea.Cmd) {
+	m.scenarioIdx = (m.scenarioIdx + delta + len(m.scenarios)) % len(m.scenarios)
+	sc := m.scenarios[m.scenarioIdx]
+	m.primaryTarget = sc.PrimaryTarget
+	m.compareTarget = sc.CompareTarget
+	m.opts = sc.Opts
+	m.primary = nil
+	m.secondary = nil
+	m.compared = nil
+	m.scrollOffset = 0
+	m.probing = true
+	m.probeSeq++
+	if m.compareTarget != "" {
+		m.activeTab = TabCompare
+	} else if m.activeTab == TabCompare {
+		m.activeTab = TabOverview
+	}
+	return m, m.runProbeCmd()
+}
+
 func (m Model) runProbeCmd() tea.Cmd {
+	seq := m.probeSeq
+	primaryTarget := m.primaryTarget
+	compareTarget := m.compareTarget
+	opts := m.opts
+	probeFn := m.probeFn
 	return func() tea.Msg {
 		ctx := context.Background()
-		p := m.probeFn(ctx, m.primaryTarget, m.opts)
+		p := probeFn(ctx, primaryTarget, opts)
 		var s *diag.Report
-		if m.compareTarget != "" {
-			s = m.probeFn(ctx, m.compareTarget, m.opts)
+		if compareTarget != "" {
+			s = probeFn(ctx, compareTarget, opts)
 		}
-		return probeDoneMsg{primary: p, secondary: s}
+		return probeDoneMsg{seq: seq, primary: p, secondary: s}
 	}
 }
