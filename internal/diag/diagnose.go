@@ -1,0 +1,601 @@
+package diag
+
+import (
+	"fmt"
+	"strings"
+)
+
+const defaultWarnDays = 30
+
+// Synthesize evaluates all stages in causal order and populates Verdict, ExitCode,
+// RootCauseCode, RootCause, Remediation, and Warnings.
+func Synthesize(r *Report) {
+	if r == nil {
+		return
+	}
+	if r.SchemaVersion == "" {
+		r.SchemaVersion = SchemaVersion
+	}
+	if r.Warnings == nil {
+		r.Warnings = []Warning{}
+	}
+	if r.ExitCode == ExitUsage {
+		r.Verdict = VerdictFail
+		if r.RootCauseCode == "" {
+			r.RootCauseCode = "invalid_input"
+		}
+		return
+	}
+
+	warnDays := r.WarnDays
+	if warnDays <= 0 {
+		warnDays = defaultWarnDays
+	}
+
+	collectEnvWarnings(r)
+	collectDNSWarnings(r)
+	collectTCPWarnings(r)
+	collectTLSWarnings(r, warnDays)
+	collectHTTPWarnings(r)
+	collectCORSWarnings(r)
+
+	// Evaluate primary failure in strict causal order: DNS -> TCP -> TLS -> HTTP -> CORS.
+	if r.Stages.DNS != nil && r.Stages.DNS.Status == StatusFail {
+		applyDNSFailure(r)
+		return
+	}
+	if r.Stages.TCP != nil && r.Stages.TCP.Status == StatusFail {
+		applyTCPFailure(r)
+		return
+	}
+	if r.Stages.TLS != nil && r.Stages.TLS.Status == StatusFail {
+		applyTLSFailure(r)
+		return
+	}
+	if r.Stages.HTTP != nil && r.Stages.HTTP.Status == StatusFail {
+		applyHTTPFailure(r)
+		return
+	}
+	if r.Stages.CORS != nil && r.Stages.CORS.Enabled && r.Stages.CORS.Status == StatusFail {
+		applyCORSFailure(r)
+		return
+	}
+
+	if len(r.Warnings) > 0 {
+		r.Verdict = VerdictWarn
+		r.ExitCode = ExitWarn
+		r.RootCauseCode = r.Warnings[0].Code
+		r.RootCause = fmt.Sprintf("Endpoint is reachable, with %d warning(s): %s", len(r.Warnings), r.Warnings[0].Message)
+		r.Remediation = warnRemediation(r.Warnings[0].Code, r)
+		return
+	}
+
+	r.Verdict = VerdictOK
+	r.ExitCode = ExitOK
+	r.RootCauseCode = "healthy"
+	r.RootCause = healthySummary(r)
+	r.Remediation = "None required."
+}
+
+func healthySummary(r *Report) string {
+	var parts []string
+	if r.Stages.TLS != nil && !r.Stages.TLS.Skipped && r.Stages.TLS.Version != "" {
+		alpn := r.Stages.TLS.ALPN
+		if alpn == "" {
+			alpn = "http/1.1"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s)", r.Stages.TLS.Version, alpn))
+	}
+	if r.Stages.HTTP != nil && r.Stages.HTTP.StatusCode > 0 {
+		parts = append(parts, fmt.Sprintf("HTTP %d", r.Stages.HTTP.StatusCode))
+	}
+	if r.Stages.CORS != nil && r.Stages.CORS.Enabled && r.Stages.CORS.Passed {
+		parts = append(parts, "CORS preflight allowed")
+	}
+	if len(parts) == 0 {
+		return "Endpoint responded normally."
+	}
+	return "Endpoint is healthy: " + strings.Join(parts, ", ") + "."
+}
+
+func collectEnvWarnings(r *Report) {
+	env := r.Stages.Env
+	if env == nil {
+		return
+	}
+	for _, m := range env.HostsMatches {
+		if !isLocalHostname(m.Host) {
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "hosts_override",
+				Stage:   "env",
+				Message: fmt.Sprintf("Local hosts file (%s:%d) overrides %s -> %s", env.HostsFile, m.Line, m.Host, m.IP),
+			})
+		}
+	}
+	if env.SSLCertFile != "" && !env.SSLCertFileExists {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "missing_ssl_cert_file",
+			Stage:   "env",
+			Message: fmt.Sprintf("SSL_CERT_FILE points to a missing path: %s", env.SSLCertFile),
+		})
+	}
+	if env.SSLCertDir != "" && !env.SSLCertDirExists {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "missing_ssl_cert_dir",
+			Stage:   "env",
+			Message: fmt.Sprintf("SSL_CERT_DIR points to a missing directory: %s", env.SSLCertDir),
+		})
+	}
+	if len(env.OtherCAEnvVars) > 0 && env.SSLCertFile == "" {
+		names := sortedMapKeys(env.OtherCAEnvVars)
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "runtime_ca_env_mismatch",
+			Stage:   "env",
+			Message: fmt.Sprintf("Custom CA environment variable set (%s) without SSL_CERT_FILE; other runtimes or CLI tools may use different trust roots.", strings.Join(names, ", ")),
+		})
+	}
+}
+
+func collectDNSWarnings(r *Report) {
+	dns := r.Stages.DNS
+	if dns == nil || dns.Status == StatusFail || dns.Skipped {
+		return
+	}
+	if isLocalHostname(r.Target.Host) || r.Target.IsIP {
+		return
+	}
+	hasHostsOverride := r.Stages.Env != nil && len(r.Stages.Env.HostsMatches) > 0
+	if hasHostsOverride {
+		return
+	}
+	for _, h := range dns.Hints {
+		if strings.Contains(h, "loopback") || strings.Contains(h, "link-local") {
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "dns_local_address",
+				Stage:   "dns",
+				Message: fmt.Sprintf("Hostname %s resolved to a non-public address (%s).", r.Target.Host, h),
+			})
+			break
+		}
+	}
+}
+
+func collectTCPWarnings(r *Report) {
+	tcp := r.Stages.TCP
+	if tcp == nil || tcp.Status == StatusFail {
+		return
+	}
+	if tcp.IPv6Blackhole {
+		ip6 := ""
+		if tcp.IPv6 != nil {
+			ip6 = tcp.IPv6.IP
+		}
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "ipv6_blackhole",
+			Stage:   "tcp",
+			Message: fmt.Sprintf("DNS returned AAAA record (%s), but IPv6 TCP failed while IPv4 succeeded; dual-stack clients may stall before falling back.", ip6),
+		})
+		return
+	}
+	if tcp.IPv6Fallback {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "ipv6_fallback",
+			Stage:   "tcp",
+			Message: "IPv6 connection lagged or failed; connection fell back to IPv4.",
+		})
+	}
+}
+
+func collectTLSWarnings(r *Report, warnDays int) {
+	tls := r.Stages.TLS
+	if tls == nil || tls.Skipped || tls.Status == StatusFail {
+		return
+	}
+	if tls.Version == "TLS 1.0" || tls.Version == "TLS 1.1" {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "tls_deprecated_version",
+			Stage:   "tls",
+			Message: fmt.Sprintf("Server negotiated deprecated %s; modern clients require TLS 1.2 or TLS 1.3.", tls.Version),
+		})
+	}
+	if len(tls.Certificates) > 0 {
+		leaf := tls.Certificates[0]
+		if leaf.DaysRemaining >= 0 && leaf.DaysRemaining <= warnDays {
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "cert_expiring_soon",
+				Stage:   "tls",
+				Message: fmt.Sprintf("Leaf certificate (%s) expires in %d day(s) on %s.", displayCertName(leaf), leaf.DaysRemaining, leaf.NotAfter.UTC().Format("2006-01-02")),
+			})
+		}
+	}
+	for _, issue := range tls.PresentationIssues {
+		switch issue.Code {
+		case "redundant_root":
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "redundant_root",
+				Stage:   "tls",
+				Message: issue.Detail,
+			})
+		case "out_of_order":
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "chain_out_of_order",
+				Stage:   "tls",
+				Message: issue.Detail,
+			})
+		case "duplicate":
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "duplicate_cert",
+				Stage:   "tls",
+				Message: issue.Detail,
+			})
+		case "unrelated":
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "unrelated_cert",
+				Stage:   "tls",
+				Message: issue.Detail,
+			})
+		}
+	}
+	if tls.ClientCertRequested && !tls.ClientCertSent {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "mtls_optional_requested",
+			Stage:   "tls",
+			Message: "Server requested an optional client certificate during TLS handshake.",
+		})
+	}
+}
+
+func collectHTTPWarnings(r *Report) {
+	h := r.Stages.HTTP
+	if h == nil || h.Skipped {
+		return
+	}
+	if h.DowngradedToHTTP {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "https_downgrade",
+			Stage:   "http",
+			Message: "Redirect chain downgraded from HTTPS to plain HTTP.",
+		})
+	}
+	if h.AuthStrippedOnRedirect {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "auth_stripped_on_redirect",
+			Stage:   "http",
+			Message: "Redirect crossed origins; standard HTTP clients strip Authorization/Cookie headers across origins.",
+		})
+	}
+}
+
+func collectCORSWarnings(r *Report) {
+	c := r.Stages.CORS
+	if c == nil || !c.Enabled || !c.Passed {
+		return
+	}
+	if c.AllowOrigin != "" && c.AllowOrigin != "*" && !containsHeaderToken(c.Vary, "origin") {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "cors_missing_vary_origin",
+			Stage:   "cors",
+			Message: "Server echoed a specific Access-Control-Allow-Origin without 'Vary: Origin'; shared caches may serve the wrong origin.",
+		})
+	}
+}
+
+func applyDNSFailure(r *Report) {
+	d := r.Stages.DNS
+	r.Verdict = VerdictFail
+	r.ExitCode = ExitDNS
+	r.RootCauseCode = d.ErrorKind
+	if r.RootCauseCode == "" {
+		r.RootCauseCode = "dns_error"
+	}
+
+	host := d.QueryHost
+	if host == "" {
+		host = r.Target.Host
+	}
+
+	switch r.RootCauseCode {
+	case "dns_nxdomain":
+		r.RootCause = fmt.Sprintf("DNS lookup failed: %s does not exist (NXDOMAIN).", host)
+		r.Remediation = fmt.Sprintf("Verify the hostname spelling, DNS zone records, or VPN/split-DNS search domain for %s.", host)
+	case "dns_timeout":
+		r.RootCause = fmt.Sprintf("DNS lookup for %s timed out waiting for a nameserver response.", host)
+		r.Remediation = "Check local DNS resolver reachability, VPN tunnel state, or increase --timeout."
+	case "dns_no_records":
+		r.RootCause = fmt.Sprintf("DNS found no usable A/AAAA records for %s.", host)
+		r.Remediation = "Check whether the requested IP family (-4/-6) exists in DNS, or verify A/AAAA records."
+	default:
+		r.RootCause = fmt.Sprintf("DNS lookup for %s failed: %s", host, d.Error)
+		r.Remediation = fmt.Sprintf("Inspect local resolver settings and test with: dig %s", host)
+	}
+}
+
+func applyTCPFailure(r *Report) {
+	tcp := r.Stages.TCP
+	r.Verdict = VerdictFail
+	r.ExitCode = ExitConnect
+	r.RootCauseCode = tcp.ErrorKind
+	if r.RootCauseCode == "" {
+		r.RootCauseCode = "tcp_connect_failed"
+	}
+
+	switch r.RootCauseCode {
+	case "proxy_auth_required":
+		proxyURL := ""
+		if r.Stages.Env != nil {
+			proxyURL = r.Stages.Env.ProxyURL
+		}
+		r.RootCause = fmt.Sprintf("HTTP proxy (%s) rejected tunnel CONNECT with HTTP %d (%s).", proxyURL, tcp.ProxyStatusCode, tcp.ProxyStatus)
+		r.Remediation = "Provide valid proxy credentials in HTTP_PROXY/HTTPS_PROXY or bypass the proxy with NO_PROXY / --no-proxy."
+	case "proxy_connect_failed":
+		proxyURL := ""
+		if r.Stages.Env != nil {
+			proxyURL = r.Stages.Env.ProxyURL
+		}
+		r.RootCause = fmt.Sprintf("HTTP proxy (%s) failed to tunnel to %s:%s (%s).", proxyURL, r.Target.Host, r.Target.Port, tcp.Error)
+		r.Remediation = "Verify proxy availability and allowlists, or bypass the proxy with --no-proxy."
+	case "tcp_refused":
+		r.RootCause = fmt.Sprintf("TCP connection to %s:%s was actively refused (nothing listening or port blocked).", r.Target.Host, r.Target.Port)
+		r.Remediation = fmt.Sprintf("Confirm the service is running and listening on port %s, and check security groups or local firewalls.", r.Target.Port)
+	case "tcp_timeout":
+		r.RootCause = fmt.Sprintf("TCP connection to %s:%s timed out before completing the 3-way handshake.", r.Target.Host, r.Target.Port)
+		r.Remediation = "Check firewall rules, security groups, VPN routing, or packet-dropping middleboxes."
+	default:
+		r.RootCause = fmt.Sprintf("TCP connection to %s:%s failed: %s", r.Target.Host, r.Target.Port, tcp.Error)
+		r.Remediation = "Verify network routing, port reachability, and proxy configuration."
+	}
+}
+
+func applyTLSFailure(r *Report) {
+	tls := r.Stages.TLS
+	r.Verdict = VerdictFail
+	r.ExitCode = ExitTLS
+	r.RootCauseCode = tls.ErrorKind
+	if r.RootCauseCode == "" {
+		r.RootCauseCode = "tls_error"
+	}
+
+	switch r.RootCauseCode {
+	case "missing_intermediate":
+		aia := findMissingAIAURLs(tls)
+		issuer := ""
+		if len(tls.Certificates) > 0 {
+			issuer = tls.Certificates[0].Issuer
+		}
+		if len(aia) > 0 {
+			r.RootCause = fmt.Sprintf("Server omitted the intermediate CA certificate (%s). Browsers work because they fetch the AIA URL (%s), but curl, Go, and Node fail.", issuer, aia[0])
+			r.Remediation = fmt.Sprintf("Serve the full certificate chain (leaf + intermediate) on the server instead of only the leaf certificate. Missing intermediate AIA: %s", aia[0])
+		} else {
+			r.RootCause = fmt.Sprintf("Server omitted the intermediate CA certificate (%s), so non-browser TLS clients cannot build a trusted path.", issuer)
+			r.Remediation = "Configure the server or ingress with fullchain.pem (leaf followed by intermediate CA certificates)."
+		}
+
+	case "mtls_required":
+		caHint := ""
+		if len(tls.AcceptableCAs) > 0 {
+			caHint = fmt.Sprintf(" Accepted client CAs: %s.", strings.Join(tls.AcceptableCAs, "; "))
+		}
+		r.RootCause = "Server requires mutual TLS (mTLS) client certificate authentication, and no matching client certificate was accepted." + caHint
+		r.Remediation = "Pass a valid client certificate and key using --cert <client.pem> --key <client.key> (or curl --cert/--key)."
+
+	case "tls_not_https":
+		r.RootCause = fmt.Sprintf("Port %s spoke plain HTTP (or non-TLS data) instead of completing a TLS handshake.", r.Target.Port)
+		r.Remediation = fmt.Sprintf("Use http://%s:%s%s, or enable TLS on the server listener.", r.Target.Host, r.Target.Port, r.Target.RawURLPath())
+
+	case "cert_expired":
+		var leaf CertInfo
+		if len(tls.Certificates) > 0 {
+			leaf = tls.Certificates[0]
+		}
+		r.RootCause = fmt.Sprintf("Server certificate (%s) expired on %s (%d days ago).", displayCertName(leaf), leaf.NotAfter.UTC().Format("2006-01-02"), -leaf.DaysRemaining)
+		r.Remediation = "Renew and reload the TLS certificate on the server or load balancer."
+
+	case "cert_not_yet_valid":
+		var leaf CertInfo
+		if len(tls.Certificates) > 0 {
+			leaf = tls.Certificates[0]
+		}
+		r.RootCause = fmt.Sprintf("Server certificate (%s) is not valid until %s.", displayCertName(leaf), leaf.NotBefore.UTC().Format("2006-01-02"))
+		r.Remediation = "Check system clock skew on both client and server, or deploy a certificate valid for the current date."
+
+	case "hostname_mismatch":
+		var sans string
+		if len(tls.Certificates) > 0 && len(tls.Certificates[0].SANs) > 0 {
+			sans = strings.Join(tls.Certificates[0].SANs, ", ")
+		} else {
+			sans = "none"
+		}
+		checkName := tls.ServerName
+		if checkName == "" {
+			checkName = r.Target.Host
+		}
+		r.RootCause = fmt.Sprintf("Certificate SANs (%s) do not match requested host %q.", sans, checkName)
+		r.Remediation = fmt.Sprintf("Issue a certificate including %q in Subject Alternative Names, or pass --sni if testing virtual hosting.", checkName)
+
+	case "self_signed_cert":
+		r.RootCause = "Server presented a self-signed certificate that is not in the system trust store."
+		r.Remediation = "Use a publicly trusted or internal PKI certificate, or pass --cacert <root.pem> when testing."
+
+	case "untrusted_ca":
+		envHint := extraCAHint(r.Stages.Env)
+		r.RootCause = "Certificate chain ends at a root CA that is not trusted by this system's trust store." + envHint
+		r.Remediation = "Install the root CA in the OS trust store, set SSL_CERT_FILE, or pass --cacert <root.pem>."
+
+	default:
+		r.RootCause = fmt.Sprintf("TLS handshake failed: %s", tls.Error)
+		r.Remediation = "Verify TLS protocol versions, cipher suites, and SNI configuration on the endpoint."
+	}
+}
+
+func applyHTTPFailure(r *Report) {
+	h := r.Stages.HTTP
+	r.Verdict = VerdictFail
+	r.ExitCode = ExitHTTP
+	r.RootCauseCode = h.ErrorKind
+	if r.RootCauseCode == "" {
+		r.RootCauseCode = "http_error"
+	}
+
+	switch r.RootCauseCode {
+	case "redirect_loop":
+		r.RootCause = fmt.Sprintf("HTTP redirect loop detected across %d hop(s).", len(h.Hops))
+		r.Remediation = "Fix conflicting redirect rules (often HTTP->HTTPS proxy mismatch when X-Forwarded-Proto is missing)."
+	case "max_redirects":
+		r.RootCause = fmt.Sprintf("Exceeded maximum redirect hops (%d) without reaching a terminal response.", len(h.Hops))
+		r.Remediation = "Inspect the redirect chain for misconfigured rules or increase --max-redirects."
+	case "plain_http_on_https_port":
+		r.RootCause = "Plain HTTP request was sent to an HTTPS TLS listener (HTTP 400)."
+		r.Remediation = "Use https:// instead of http:// for this port."
+	case "http_status_error":
+		r.RootCause = fmt.Sprintf("HTTP request returned error status %d (%s).", h.StatusCode, h.HTTPStatus)
+		r.Remediation = httpStatusRemediation(h.StatusCode)
+	default:
+		r.RootCause = fmt.Sprintf("HTTP request failed: %s", h.Error)
+		r.Remediation = "Check server logs, request method/headers, and --timeout."
+	}
+}
+
+func applyCORSFailure(r *Report) {
+	c := r.Stages.CORS
+	r.Verdict = VerdictFail
+	r.ExitCode = ExitCORS
+	r.RootCauseCode = c.FailureCode
+	if r.RootCauseCode == "" {
+		r.RootCauseCode = "cors_failed"
+	}
+	r.RootCause = c.FailureReason
+
+	switch c.FailureCode {
+	case "cors_preflight_redirect":
+		r.Remediation = "Return HTTP 200 or 204 directly on OPTIONS preflight requests; browsers reject 3xx redirects during CORS preflight."
+	case "cors_preflight_status":
+		r.Remediation = "Configure the server or reverse proxy to answer OPTIONS preflight requests with HTTP 200/204 instead of an error status."
+	case "cors_missing_acao":
+		r.Remediation = fmt.Sprintf("Return Access-Control-Allow-Origin: %s (and Vary: Origin) on OPTIONS and actual responses.", c.Origin)
+	case "cors_wildcard_with_credentials":
+		r.Remediation = fmt.Sprintf("Replace Access-Control-Allow-Origin: * with the explicit origin (%s) and include Vary: Origin when Access-Control-Allow-Credentials is true.", c.Origin)
+	case "cors_origin_mismatch":
+		r.Remediation = fmt.Sprintf("Update server CORS allowlist to return Access-Control-Allow-Origin: %s (currently %q).", c.Origin, c.AllowOrigin)
+	case "cors_missing_acac":
+		r.Remediation = "Add Access-Control-Allow-Credentials: true for credentialed cross-origin requests."
+	case "cors_method_not_allowed":
+		r.Remediation = fmt.Sprintf("Include %s in Access-Control-Allow-Methods on the OPTIONS response.", c.RequestMethod)
+	case "cors_header_not_allowed":
+		r.Remediation = fmt.Sprintf("Explicitly list %s in Access-Control-Allow-Headers (note: Authorization is not matched by '*').", strings.Join(c.RequestHeaders, ", "))
+	default:
+		r.Remediation = "Review Access-Control-Allow-* headers returned by the server for OPTIONS preflight requests."
+	}
+}
+
+func warnRemediation(code string, r *Report) string {
+	switch code {
+	case "cert_expiring_soon":
+		return "Renew and deploy a fresh TLS certificate before expiration."
+	case "ipv6_blackhole", "ipv6_fallback":
+		return "Fix IPv6 routing/firewall rules for the AAAA record, or remove the broken AAAA record from DNS."
+	case "hosts_override":
+		hostsFile := "/etc/hosts"
+		if r.Stages.Env != nil && r.Stages.Env.HostsFile != "" {
+			hostsFile = r.Stages.Env.HostsFile
+		}
+		return fmt.Sprintf("Remove the override from %s if you intended to test public DNS.", hostsFile)
+	case "redundant_root":
+		return "Remove the self-signed root CA from the server's certificate bundle (serve leaf + intermediates only)."
+	case "chain_out_of_order":
+		return "Reorder the server certificate bundle so the leaf certificate comes first, followed by each issuing intermediate."
+	case "https_downgrade":
+		return "Update redirect targets to use https:// directly instead of downgrading to http://."
+	case "auth_stripped_on_redirect":
+		return "Point requests directly at the canonical URL so Authorization/Cookie headers are not dropped across redirects."
+	case "cors_missing_vary_origin":
+		return "Add 'Vary: Origin' when dynamically reflecting Access-Control-Allow-Origin."
+	case "missing_ssl_cert_file", "missing_ssl_cert_dir":
+		return "Unset or fix SSL_CERT_FILE / SSL_CERT_DIR in your shell environment."
+	default:
+		return "Review the warnings listed above."
+	}
+}
+
+func httpStatusRemediation(code int) string {
+	switch {
+	case code == 401:
+		return "Supply valid credentials (Authorization header or client auth) for this endpoint."
+	case code == 403:
+		return "Check WAF rules, IP allowlists, or authorization permissions on the server."
+	case code == 404:
+		return "Verify the request URL path and virtual host routing."
+	case code >= 500:
+		return "Check upstream application health, reverse proxy logs, and backend readiness."
+	default:
+		return "Inspect the HTTP status code and response headers."
+	}
+}
+
+func findMissingAIAURLs(tls *TLSStage) []string {
+	for _, issue := range tls.PresentationIssues {
+		if issue.Code == "missing_intermediate" && len(issue.AIAURLs) > 0 {
+			return issue.AIAURLs
+		}
+	}
+	if len(tls.Certificates) > 0 {
+		return tls.Certificates[0].AIAIssuingURLs
+	}
+	return nil
+}
+
+func extraCAHint(env *EnvStage) string {
+	if env == nil || len(env.OtherCAEnvVars) == 0 {
+		return ""
+	}
+	names := sortedMapKeys(env.OtherCAEnvVars)
+	return fmt.Sprintf(" Note: %s is set in your environment, which explains why tools reading that variable succeed while system-store clients fail.", strings.Join(names, ", "))
+}
+
+func displayCertName(c CertInfo) string {
+	if c.CommonName != "" {
+		return c.CommonName
+	}
+	if c.Subject != "" {
+		return c.Subject
+	}
+	return "certificate"
+}
+
+func isLocalHostname(h string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(h, "."))
+	return lower == "localhost" || strings.HasSuffix(lower, ".localhost")
+}
+
+func containsHeaderToken(val, token string) bool {
+	for _, part := range strings.Split(val, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), token) {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedMapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	// Small insertion sort to avoid pulling sort for tiny maps.
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
+	}
+	return keys
+}
+
+// RawURLPath returns the target path portion or "/" for remediation text.
+func (t TargetSummary) RawURLPath() string {
+	if idx := strings.Index(t.URL, t.Host); idx >= 0 {
+		rest := t.URL[idx+len(t.Host):]
+		if colonSlash := strings.IndexByte(rest, '/'); colonSlash >= 0 {
+			return rest[colonSlash:]
+		}
+	}
+	return "/"
+}
