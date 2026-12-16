@@ -1,0 +1,322 @@
+// Package main provides the whyhttps CLI and TUI entry point.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/spf13/cobra"
+
+	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/probe"
+	"github.com/GBerghoff/whyhttps/internal/render"
+	"github.com/GBerghoff/whyhttps/internal/tui"
+	"github.com/GBerghoff/whyhttps/internal/ui"
+)
+
+var version = "dev"
+
+type cliFlags struct {
+	jsonOut         bool
+	shortOut        bool
+	tuiMode         bool
+	compareURL      string
+	timeout         time.Duration
+	method          string
+	headers         []string
+	origin          string
+	corsMethod      string
+	corsHeaders     []string
+	corsCredentials bool
+	maxRedirects    int
+	noRedirects     bool
+	caCertFile      string
+	clientCertFile  string
+	clientKeyFile   string
+	sni             string
+	resolveIP       string
+	warnDays        int
+	ipv4Only        bool
+	ipv6Only        bool
+	noProxy         bool
+	noColor         bool
+	showVersion     bool
+}
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("exit %d", e.code)
+}
+
+func main() {
+	os.Exit(execute(os.Args[1:]))
+}
+
+func execute(args []string) int {
+	var f cliFlags
+
+	rootCmd := &cobra.Command{
+		Use:   "whyhttps <url-or-host[:port]>",
+		Short: "Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or misbehaving",
+		Long: `whyhttps diagnoses HTTPS and HTTP endpoints in a single pass across local
+overrides, DNS/Happy-Eyeballs IPv4 vs IPv6, TCP/proxy tunneling, TLS and X.509
+chain presentation, HTTP redirects, and CORS preflight rules.
+
+Examples:
+  whyhttps https://api.example.com
+  whyhttps api.example.com:8443 --short
+  whyhttps https://api.example.com --json
+  whyhttps https://api.example.com --origin https://app.example.com --cors-method POST
+  whyhttps https://api.example.com --tui --compare https://staging.example.com
+
+Exit Codes:
+  0  OK (endpoint reachable and verified, no warnings)
+  1  OK with warnings (expiring cert, IPv6 fallback/blackhole, chain order, hosts override)
+  2  Usage error or invalid target URL / conflicting flags
+  3  DNS resolution failure (NXDOMAIN, timeout, no records)
+  4  TCP or proxy connection failure (refused, timeout, 407 proxy auth)
+  5  TLS or certificate failure (missing intermediate, expired, wrong SAN, untrusted CA, mTLS)
+  6  HTTP 4xx/5xx error or redirect loop
+  7  CORS preflight (OPTIONS) failure`,
+		Args:          cobra.MaximumNArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, posArgs []string) error {
+			if f.showVersion {
+				fmt.Printf("whyhttps %s\n", version)
+				return nil
+			}
+			if len(posArgs) == 0 {
+				_ = cmd.Help()
+				return exitError{code: diag.ExitUsage, err: errors.New("missing target URL or host")}
+			}
+			return runDiagnostic(posArgs[0], f)
+		},
+	}
+
+	tuiCmd := &cobra.Command{
+		Use:   "tui <url-or-host[:port]>",
+		Short: "Open the interactive TUI inspector for a target",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, posArgs []string) error {
+			f.tuiMode = true
+			return runDiagnostic(posArgs[0], f)
+		},
+	}
+
+	versionCmd := &cobra.Command{
+		Use:   "version",
+		Short: "Print version information",
+		Args:  cobra.NoArgs,
+		Run: func(_ *cobra.Command, _ []string) {
+			fmt.Printf("whyhttps %s\n", version)
+		},
+	}
+
+	pf := rootCmd.PersistentFlags()
+	pf.BoolVar(&f.jsonOut, "json", false, "Output deterministic JSON report")
+	pf.BoolVarP(&f.shortOut, "short", "s", false, "Output a compact 4-5 line causal verdict")
+	pf.BoolVar(&f.tuiMode, "tui", false, "Open the interactive terminal UI inspector")
+	pf.StringVar(&f.compareURL, "compare", "", "Second URL/host to compare side by side")
+	pf.DurationVar(&f.timeout, "timeout", 10*time.Second, "Timeout per diagnostic stage")
+	pf.StringVarP(&f.method, "method", "X", "GET", "HTTP request method")
+	pf.StringArrayVarP(&f.headers, "header", "H", nil, "Extra HTTP request header ('Name: value')")
+	pf.StringVar(&f.origin, "origin", "", "Simulate CORS OPTIONS preflight from this Origin")
+	pf.StringVar(&f.corsMethod, "cors-method", "GET", "Access-Control-Request-Method for CORS preflight")
+	pf.StringArrayVar(&f.corsHeaders, "cors-headers", nil, "Access-Control-Request-Headers for CORS preflight")
+	pf.BoolVar(&f.corsCredentials, "cors-credentials", false, "Require Access-Control-Allow-Credentials: true")
+	pf.IntVar(&f.maxRedirects, "max-redirects", 10, "Maximum HTTP redirect hops to follow")
+	pf.BoolVar(&f.noRedirects, "no-redirects", false, "Do not follow HTTP 3xx redirects")
+	pf.StringVar(&f.caCertFile, "cacert", "", "PEM CA bundle file to trust in addition to system roots")
+	pf.StringVar(&f.clientCertFile, "cert", "", "Client certificate PEM file for mTLS")
+	pf.StringVar(&f.clientKeyFile, "key", "", "Client private key PEM file for mTLS")
+	pf.StringVar(&f.sni, "sni", "", "Override TLS Server Name Indication (SNI)")
+	pf.StringVar(&f.resolveIP, "resolve", "", "Override DNS resolution with a specific IP address")
+	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days")
+	pf.BoolVarP(&f.ipv4Only, "ipv4", "4", false, "Resolve and probe IPv4 only")
+	pf.BoolVarP(&f.ipv6Only, "ipv6", "6", false, "Resolve and probe IPv6 only")
+	pf.BoolVar(&f.noProxy, "no-proxy", false, "Ignore HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables")
+	pf.BoolVar(&f.noColor, "no-color", false, "Disable ANSI color output")
+	pf.BoolVarP(&f.showVersion, "version", "v", false, "Print version information")
+
+	rootCmd.AddCommand(tuiCmd, versionCmd)
+	rootCmd.SetArgs(args)
+
+	err := rootCmd.Execute()
+	if err == nil {
+		return diag.ExitOK
+	}
+
+	var ee exitError
+	if errors.As(err, &ee) {
+		if f.jsonOut && ee.code == diag.ExitUsage {
+			emitJSONUsageError(ee.err)
+		}
+		if ee.err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", ee.err)
+		}
+		return ee.code
+	}
+
+	if f.jsonOut {
+		emitJSONUsageError(err)
+	}
+	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	return diag.ExitUsage
+}
+
+func runDiagnostic(rawTarget string, f cliFlags) error {
+	if err := validateFlags(f); err != nil {
+		return exitError{code: diag.ExitUsage, err: err}
+	}
+
+	opts := probe.Options{
+		Timeout:         f.timeout,
+		Method:          f.method,
+		Headers:         f.headers,
+		Origin:          f.origin,
+		CORSMethod:      f.corsMethod,
+		CORSHeaders:     f.corsHeaders,
+		CORSCredentials: f.corsCredentials,
+		MaxRedirects:    f.maxRedirects,
+		NoRedirects:     f.noRedirects,
+		CACertFile:      f.caCertFile,
+		ClientCertFile:  f.clientCertFile,
+		ClientKeyFile:   f.clientKeyFile,
+		SNI:             f.sni,
+		ResolveIP:       f.resolveIP,
+		WarnDays:        f.warnDays,
+		IPv4Only:        f.ipv4Only,
+		IPv6Only:        f.ipv6Only,
+		NoProxy:         f.noProxy,
+	}
+
+	noColor := ui.ShouldDisableColor(f.noColor, os.Stdout)
+
+	if f.tuiMode {
+		if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+			return exitError{
+				code: diag.ExitUsage,
+				err:  errors.New("interactive TUI requires a terminal (TTY) on stdin and stdout"),
+			}
+		}
+		model := tui.NewModel(rawTarget, f.compareURL, opts, probe.Run, nil, nil, noColor)
+		p := tea.NewProgram(model)
+		if _, err := p.Run(); err != nil {
+			return exitError{code: diag.ExitUsage, err: err}
+		}
+		return nil
+	}
+
+	ctx := context.Background()
+
+	if f.compareURL != "" {
+		var primary, secondary *diag.Report
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			primary = probe.Run(ctx, rawTarget, opts)
+		}()
+		go func() {
+			defer wg.Done()
+			secondary = probe.Run(ctx, f.compareURL, opts)
+		}()
+		wg.Wait()
+
+		cmp := diag.Compare(primary, secondary)
+		if f.jsonOut {
+			data, err := render.RenderCompareJSON(cmp)
+			if err != nil {
+				return exitError{code: diag.ExitUsage, err: err}
+			}
+			_, _ = os.Stdout.Write(data)
+		} else {
+			fmt.Print(render.RenderCompare(cmp, noColor))
+		}
+		if cmp.ExitCode != diag.ExitOK {
+			return exitError{code: cmp.ExitCode}
+		}
+		return nil
+	}
+
+	rep := probe.Run(ctx, rawTarget, opts)
+	switch {
+	case f.jsonOut:
+		data, err := render.RenderJSON(rep)
+		if err != nil {
+			return exitError{code: diag.ExitUsage, err: err}
+		}
+		_, _ = os.Stdout.Write(data)
+	case f.shortOut:
+		fmt.Print(render.RenderShort(rep, noColor))
+	default:
+		fmt.Print(render.RenderCLI(rep, noColor))
+	}
+
+	if rep.ExitCode != diag.ExitOK {
+		return exitError{code: rep.ExitCode}
+	}
+	return nil
+}
+
+func validateFlags(f cliFlags) error {
+	if f.tuiMode && (f.jsonOut || f.shortOut) {
+		return errors.New("--tui cannot be combined with --json or --short")
+	}
+	if f.jsonOut && f.shortOut {
+		return errors.New("--json and --short cannot be used together")
+	}
+	if f.ipv4Only && f.ipv6Only {
+		return errors.New("-4/--ipv4 and -6/--ipv6 cannot be used together")
+	}
+	if (f.clientCertFile != "") != (f.clientKeyFile != "") {
+		return errors.New("both --cert and --key must be specified together")
+	}
+	if f.timeout <= 0 {
+		return errors.New("--timeout must be positive")
+	}
+	return nil
+}
+
+func emitJSONUsageError(err error) {
+	msg := "invalid arguments"
+	if err != nil {
+		msg = err.Error()
+	}
+	rep := &diag.Report{
+		SchemaVersion: diag.SchemaVersion,
+		Verdict:       diag.VerdictFail,
+		ExitCode:      diag.ExitUsage,
+		RootCauseCode: "invalid_usage",
+		RootCause:     msg,
+		Remediation:   "Run 'whyhttps --help' for usage and flags.",
+		Warnings:      []diag.Warning{},
+	}
+	if data, mErr := render.RenderJSON(rep); mErr == nil {
+		_, _ = os.Stdout.Write(data)
+	}
+}
+
+func isTerminal(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
