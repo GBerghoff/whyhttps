@@ -3,6 +3,7 @@ package probe
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	xproxy "golang.org/x/net/proxy"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
 	"github.com/GBerghoff/whyhttps/internal/target"
@@ -315,9 +318,12 @@ func runProxiedDNSAndTCP(ctx context.Context, t *target.Target, proxy *ProxyDeci
 	proxyHost := proxy.ParsedURL.Hostname()
 	proxyPort := proxy.ParsedURL.Port()
 	if proxyPort == "" {
-		if strings.EqualFold(proxy.ParsedURL.Scheme, "https") {
+		switch strings.ToLower(proxy.ParsedURL.Scheme) {
+		case "https":
 			proxyPort = "443"
-		} else {
+		case "socks5", "socks5h":
+			proxyPort = "1080"
+		default:
 			proxyPort = "80"
 		}
 	}
@@ -327,6 +333,15 @@ func runProxiedDNSAndTCP(ctx context.Context, t *target.Target, proxy *ProxyDeci
 		Status:    diag.StatusOK,
 		QueryHost: proxyHost,
 		ViaProxy:  true,
+	}
+
+	if !proxy.IsSupportedScheme() {
+		dnsStage.DurationMs = elapsedMs(dnsStart)
+		return dnsStage, &diag.TCPStage{
+			Status:    diag.StatusFail,
+			ErrorKind: "proxy_unsupported_scheme",
+			Error:     fmt.Sprintf("unsupported proxy scheme %q", proxy.ParsedURL.Scheme),
+		}, nil
 	}
 
 	if addr, err := netip.ParseAddr(proxyHost); err == nil {
@@ -362,6 +377,25 @@ func runProxiedDNSAndTCP(ctx context.Context, t *target.Target, proxy *ProxyDeci
 	tcpStage := &diag.TCPStage{Status: diag.StatusOK}
 	dialCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
+
+	if proxy.IsSOCKS5() {
+		targetAddr := t.HostPort
+		if proxy.ParsedURL.Scheme == "socks5" && opts.ResolveIP != "" {
+			targetAddr = net.JoinHostPort(opts.ResolveIP, t.Port)
+		}
+		conn, err := dialSOCKS5(dialCtx, proxyAddr, proxy, targetAddr, opts.DialContext)
+		tcpStage.DurationMs = elapsedMs(tcpStart)
+		if err != nil {
+			tcpStage.Status = diag.StatusFail
+			tcpStage.ErrorKind = classifySOCKS5Error(err)
+			tcpStage.Error = err.Error()
+			return dnsStage, tcpStage, nil
+		}
+		_ = conn.Close()
+		tcpStage.ConnectedIP = proxyAddr
+		tcpStage.ConnectedFamily = proxy.ParsedURL.Scheme
+		return dnsStage, tcpStage, &TCPTarget{ConnectAddr: proxyAddr, ViaProxy: true, Proxy: proxy}
+	}
 
 	if t.Scheme == "https" {
 		conn, code, status, err := dialTunnel(dialCtx, proxyAddr, proxy, t.HostPort, opts.DialContext)
@@ -400,6 +434,62 @@ func runProxiedDNSAndTCP(ctx context.Context, t *target.Target, proxy *ProxyDeci
 	return dnsStage, tcpStage, &TCPTarget{ConnectAddr: proxyAddr, ViaProxy: true, Proxy: proxy}
 }
 
+type contextDialerAdapter struct {
+	fn func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+func (a contextDialerAdapter) Dial(network, addr string) (net.Conn, error) {
+	return a.fn(context.Background(), network, addr)
+}
+
+func (a contextDialerAdapter) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return a.fn(ctx, network, addr)
+}
+
+func dialSOCKS5(
+	ctx context.Context,
+	proxyAddr string,
+	proxyDec *ProxyDecision,
+	targetHostPort string,
+	dialFn func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
+	var auth *xproxy.Auth
+	if proxyDec != nil && proxyDec.ParsedURL != nil && proxyDec.ParsedURL.User != nil {
+		password, _ := proxyDec.ParsedURL.User.Password()
+		auth = &xproxy.Auth{
+			User:     proxyDec.ParsedURL.User.Username(),
+			Password: password,
+		}
+	}
+
+	dialer, err := xproxy.SOCKS5("tcp", proxyAddr, auth, contextDialerAdapter{fn: dialFn})
+	if err != nil {
+		return nil, err
+	}
+	if ctxDialer, ok := dialer.(xproxy.ContextDialer); ok {
+		return ctxDialer.DialContext(ctx, "tcp", targetHostPort)
+	}
+	return dialer.Dial("tcp", targetHostPort)
+}
+
+func classifySOCKS5Error(err error) string {
+	if err == nil {
+		return ""
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "authentication") ||
+		strings.Contains(lower, "no acceptable") ||
+		strings.Contains(lower, "username/password") {
+		return "proxy_auth_required"
+	}
+	if strings.Contains(lower, "socks") ||
+		strings.Contains(lower, "not allowed") {
+		return "proxy_connect_failed"
+	}
+	kind, _ := classifyDialError(err)
+	return kind
+}
+
 func dialTunnel(
 	ctx context.Context,
 	proxyAddr string,
@@ -410,6 +500,18 @@ func dialTunnel(
 	conn, err := dialFn(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, 0, "", err
+	}
+
+	if proxy != nil && proxy.ParsedURL != nil && strings.EqualFold(proxy.ParsedURL.Scheme, "https") {
+		tlsProxyConn := tls.Client(conn, &tls.Config{
+			ServerName: proxy.ParsedURL.Hostname(),
+			MinVersion: tls.VersionTLS12,
+		})
+		if err := tlsProxyConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, 0, "", err
+		}
+		conn = tlsProxyConn
 	}
 
 	if deadline, ok := ctx.Deadline(); ok {

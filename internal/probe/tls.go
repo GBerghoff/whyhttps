@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
@@ -39,7 +40,7 @@ func (s *tlsProbeSession) snapshot() (requested bool, sent bool, cas []string) {
 
 // RunTLS executes a diagnostic TLS handshake (preserving wire-order certificates),
 // runs structural chain presentation analysis, and performs strict X.509 verification.
-func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, opts Options) (*diag.TLSStage, *tlsProbeSession) {
+func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *ProxyDecision, opts Options) (*diag.TLSStage, *tlsProbeSession) {
 	opts = opts.withDefaults()
 	if t.Scheme != "https" {
 		return &diag.TLSStage{
@@ -77,7 +78,7 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, opts Op
 		hasClientCert = true
 	}
 
-	rootPool, poolErr := buildRootPool(opts)
+	rootPool, extraRoots, poolErr := buildRootPool(opts)
 	if poolErr != nil {
 		stage.Status = diag.StatusFail
 		stage.ErrorKind = "ca_load_failed"
@@ -156,6 +157,16 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, opts Op
 	stage.PresentationIssues = AnalyzePresentation(state.PeerCertificates)
 
 	verifyTLSChain(t, state.PeerCertificates, rootPool, now, stage)
+	if opts.CheckOCSP {
+		ocspRes := checkOCSP(ctx, state.PeerCertificates, extraRoots, state.OCSPResponse, proxy, opts)
+		stage.OCSP = ocspRes
+		if ocspRes != nil && ocspRes.Status == "revoked" && stage.Status == diag.StatusOK {
+			stage.Status = diag.StatusFail
+			stage.Verified = false
+			stage.ErrorKind = "cert_revoked"
+			stage.Error = fmt.Sprintf("certificate revoked according to OCSP (%s)", ocspRes.ResponderURL)
+		}
+	}
 	return stage, session
 }
 
@@ -166,6 +177,9 @@ func dialRawForTarget(
 	dialFn func(context.Context, string, string) (net.Conn, error),
 ) (net.Conn, error) {
 	if tcpTarget != nil && tcpTarget.ViaProxy && tcpTarget.Proxy != nil {
+		if tcpTarget.Proxy.IsSOCKS5() {
+			return dialSOCKS5(ctx, tcpTarget.ConnectAddr, tcpTarget.Proxy, targetHostPort, dialFn)
+		}
 		conn, _, _, err := dialTunnel(ctx, tcpTarget.ConnectAddr, tcpTarget.Proxy, targetHostPort, dialFn)
 		return conn, err
 	}
@@ -176,9 +190,9 @@ func dialRawForTarget(
 	return dialFn(ctx, "tcp", addr)
 }
 
-func buildRootPool(opts Options) (*x509.CertPool, error) {
+func buildRootPool(opts Options) (*x509.CertPool, []*x509.Certificate, error) {
 	if opts.RootCAs != nil {
-		return opts.RootCAs, nil
+		return opts.RootCAs, nil, nil
 	}
 
 	pool, err := x509.SystemCertPool()
@@ -186,23 +200,43 @@ func buildRootPool(opts Options) (*x509.CertPool, error) {
 		pool = x509.NewCertPool()
 	}
 
+	var extraCerts []*x509.Certificate
 	if envFile := strings.TrimSpace(opts.LookupEnv("SSL_CERT_FILE")); envFile != "" {
 		if data, readErr := os.ReadFile(envFile); readErr == nil {
 			_ = pool.AppendCertsFromPEM(data)
+			extraCerts = append(extraCerts, parsePEMCerts(data)...)
 		}
 	}
 
 	if opts.CACertFile != "" {
 		data, err := os.ReadFile(opts.CACertFile)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read --cacert %q: %w", opts.CACertFile, err)
+			return nil, nil, fmt.Errorf("failed to read --cacert %q: %w", opts.CACertFile, err)
 		}
 		if !pool.AppendCertsFromPEM(data) {
-			return nil, fmt.Errorf("--cacert %q contained no valid PEM certificates", opts.CACertFile)
+			return nil, nil, fmt.Errorf("--cacert %q contained no valid PEM certificates", opts.CACertFile)
 		}
+		extraCerts = append(extraCerts, parsePEMCerts(data)...)
 	}
 
-	return pool, nil
+	return pool, extraCerts, nil
+}
+
+func parsePEMCerts(data []byte) []*x509.Certificate {
+	var certs []*x509.Certificate
+	for {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			break
+		}
+		if block.Type == "CERTIFICATE" {
+			if c, err := x509.ParseCertificate(block.Bytes); err == nil {
+				certs = append(certs, c)
+			}
+		}
+	}
+	return certs
 }
 
 func verifyTLSChain(t *target.Target, certs []*x509.Certificate, rootPool *x509.CertPool, now time.Time, stage *diag.TLSStage) {

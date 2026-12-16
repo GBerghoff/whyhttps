@@ -20,27 +20,58 @@ type ProxyDecision struct {
 	NoProxyRule    string
 }
 
-// ResolveProxy evaluates HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, and NO_PROXY without global caching.
-func ResolveProxy(targetURL *url.URL, lookupEnv func(string) string, disableProxy bool) *ProxyDecision {
+// IsSOCKS5 reports whether the selected proxy uses SOCKS5 or SOCKS5H.
+func (p *ProxyDecision) IsSOCKS5() bool {
+	if p == nil || p.ParsedURL == nil {
+		return false
+	}
+	s := strings.ToLower(p.ParsedURL.Scheme)
+	return s == "socks5" || s == "socks5h"
+}
+
+// IsSupportedScheme reports whether the selected proxy scheme is supported.
+func (p *ProxyDecision) IsSupportedScheme() bool {
+	if p == nil || p.ParsedURL == nil {
+		return false
+	}
+	switch strings.ToLower(p.ParsedURL.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveProxy evaluates explicit --proxy or HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, and NO_PROXY without global caching.
+func ResolveProxy(targetURL *url.URL, lookupEnv func(string) string, disableProxy bool, explicitProxy string) *ProxyDecision {
 	decision := &ProxyDecision{}
-	if disableProxy || targetURL == nil || lookupEnv == nil {
+	if disableProxy || targetURL == nil {
 		return decision
 	}
 
-	rawProxy, envName := pickProxyEnv(targetURL.Scheme, lookupEnv)
-	if rawProxy == "" {
-		return decision
-	}
+	rawProxy := strings.TrimSpace(explicitProxy)
+	envName := ""
+	if rawProxy != "" {
+		envName = "--proxy"
+	} else {
+		if lookupEnv == nil {
+			return decision
+		}
+		rawProxy, envName = pickProxyEnv(targetURL.Scheme, lookupEnv)
+		if rawProxy == "" {
+			return decision
+		}
 
-	noProxyRaw := firstNonEmptyEnv(lookupEnv, "NO_PROXY", "no_proxy")
-	if matched, rule := matchNoProxy(targetURL, noProxyRaw); matched {
-		redacted, hadCreds := redact.ProxyURL(rawProxy)
-		decision.NoProxyMatched = true
-		decision.NoProxyRule = rule
-		decision.EnvVar = envName
-		decision.RedactedURL = redacted
-		decision.HadCredentials = hadCreds
-		return decision
+		noProxyRaw := firstNonEmptyEnv(lookupEnv, "NO_PROXY", "no_proxy")
+		if matched, rule := matchNoProxy(targetURL, noProxyRaw); matched {
+			redacted, hadCreds := redact.ProxyURL(rawProxy)
+			decision.NoProxyMatched = true
+			decision.NoProxyRule = rule
+			decision.EnvVar = envName
+			decision.RedactedURL = redacted
+			decision.HadCredentials = hadCreds
+			return decision
+		}
 	}
 
 	toParse := rawProxy
@@ -56,6 +87,7 @@ func ResolveProxy(targetURL *url.URL, lookupEnv func(string) string, disableProx
 		return decision
 	}
 
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
 	redacted, hadCreds := redact.ProxyURL(rawProxy)
 	decision.Active = true
 	decision.RawURL = rawProxy

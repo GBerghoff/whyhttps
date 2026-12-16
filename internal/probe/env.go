@@ -33,8 +33,11 @@ func RunEnv(t *target.Target, opts Options) (*diag.EnvStage, *ProxyDecision) {
 		}
 	}
 
-	proxy := ResolveProxy(t.RawURL, opts.LookupEnv, opts.NoProxy)
+	proxy := ResolveProxy(t.RawURL, opts.LookupEnv, opts.NoProxy, opts.ProxyURL)
 	stage.ProxyActive = proxy.Active
+	if proxy.ParsedURL != nil {
+		stage.ProxyScheme = proxy.ParsedURL.Scheme
+	}
 	stage.ProxyURL = proxy.RedactedURL
 	stage.ProxyEnvVar = proxy.EnvVar
 	stage.ProxyCredentialsRedacted = proxy.HadCredentials

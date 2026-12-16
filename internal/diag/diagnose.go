@@ -243,6 +243,30 @@ func collectTLSWarnings(r *Report, warnDays int) {
 			Message: "Server requested an optional client certificate during TLS handshake.",
 		})
 	}
+	if tls.OCSP != nil {
+		switch tls.OCSP.Status {
+		case "error":
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "ocsp_unreachable",
+				Stage:   "tls",
+				Message: fmt.Sprintf("OCSP revocation check against %s failed: %s", tls.OCSP.ResponderURL, tls.OCSP.Error),
+			})
+		case "unknown":
+			r.Warnings = append(r.Warnings, Warning{
+				Code:    "ocsp_unknown",
+				Stage:   "tls",
+				Message: fmt.Sprintf("OCSP responder (%s) returned status 'unknown' for this certificate.", tls.OCSP.ResponderURL),
+			})
+		case "skipped":
+			if tls.OCSP.Checked {
+				r.Warnings = append(r.Warnings, Warning{
+					Code:    "ocsp_issuer_unavailable",
+					Stage:   "tls",
+					Message: fmt.Sprintf("OCSP check skipped: %s", tls.OCSP.Error),
+				})
+			}
+		}
+	}
 }
 
 func collectHTTPWarnings(r *Report) {
@@ -325,15 +349,26 @@ func applyTCPFailure(r *Report) {
 		if r.Stages.Env != nil {
 			proxyURL = r.Stages.Env.ProxyURL
 		}
-		r.RootCause = fmt.Sprintf("HTTP proxy (%s) rejected tunnel CONNECT with HTTP %d (%s).", proxyURL, tcp.ProxyStatusCode, tcp.ProxyStatus)
-		r.Remediation = "Provide valid proxy credentials in HTTP_PROXY/HTTPS_PROXY or bypass the proxy with NO_PROXY / --no-proxy."
+		if tcp.ProxyStatusCode > 0 {
+			r.RootCause = fmt.Sprintf("HTTP proxy (%s) rejected tunnel CONNECT with HTTP %d (%s).", proxyURL, tcp.ProxyStatusCode, tcp.ProxyStatus)
+		} else {
+			r.RootCause = fmt.Sprintf("Proxy (%s) rejected authentication (%s).", proxyURL, tcp.Error)
+		}
+		r.Remediation = "Provide valid proxy credentials via --proxy or HTTP_PROXY/HTTPS_PROXY/ALL_PROXY, or bypass with NO_PROXY / --no-proxy."
 	case "proxy_connect_failed":
 		proxyURL := ""
 		if r.Stages.Env != nil {
 			proxyURL = r.Stages.Env.ProxyURL
 		}
-		r.RootCause = fmt.Sprintf("HTTP proxy (%s) failed to tunnel to %s:%s (%s).", proxyURL, r.Target.Host, r.Target.Port, tcp.Error)
+		r.RootCause = fmt.Sprintf("Proxy (%s) failed to tunnel to %s:%s (%s).", proxyURL, r.Target.Host, r.Target.Port, tcp.Error)
 		r.Remediation = "Verify proxy availability and allowlists, or bypass the proxy with --no-proxy."
+	case "proxy_unsupported_scheme":
+		proxyURL := ""
+		if r.Stages.Env != nil {
+			proxyURL = r.Stages.Env.ProxyURL
+		}
+		r.RootCause = fmt.Sprintf("Unsupported proxy scheme in %s (%s).", proxyURL, tcp.Error)
+		r.Remediation = "Use an http://, https://, socks5://, or socks5h:// proxy URL, or pass --no-proxy."
 	case "tcp_refused":
 		r.RootCause = fmt.Sprintf("TCP connection to %s:%s was actively refused (nothing listening or port blocked).", r.Target.Host, r.Target.Port)
 		r.Remediation = fmt.Sprintf("Confirm the service is running and listening on port %s, and check security groups or local firewalls.", r.Target.Port)
@@ -389,6 +424,20 @@ func applyTLSFailure(r *Report) {
 		}
 		r.RootCause = fmt.Sprintf("Server certificate (%s) expired on %s (%d days ago).", displayCertName(leaf), leaf.NotAfter.UTC().Format("2006-01-02"), -leaf.DaysRemaining)
 		r.Remediation = "Renew and reload the TLS certificate on the server or load balancer."
+
+	case "cert_revoked":
+		var reason, revokedAt, responder string
+		if tls.OCSP != nil {
+			responder = tls.OCSP.ResponderURL
+			if tls.OCSP.RevocationReason != "" {
+				reason = " (" + tls.OCSP.RevocationReason + ")"
+			}
+			if tls.OCSP.RevokedAt != nil {
+				revokedAt = " on " + tls.OCSP.RevokedAt.UTC().Format("2006-01-02")
+			}
+		}
+		r.RootCause = fmt.Sprintf("Server certificate was revoked according to OCSP (%s)%s%s.", responder, revokedAt, reason)
+		r.Remediation = "Replace the revoked certificate with a newly issued certificate and rotate any compromised private keys."
 
 	case "cert_not_yet_valid":
 		var leaf CertInfo

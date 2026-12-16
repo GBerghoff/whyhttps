@@ -36,7 +36,9 @@ type Options struct {
 	WarnDays        int
 	IPv4Only        bool
 	IPv6Only        bool
+	ProxyURL        string
 	NoProxy         bool
+	CheckOCSP       bool
 
 	// Injectable dependencies for offline testing.
 	LookupEnv     func(string) string

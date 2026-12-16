@@ -264,7 +264,7 @@ func buildDiagnosticHTTPClient(
 		ForceAttemptHTTP2: true,
 	}
 
-	if proxy != nil && proxy.Active && proxy.ParsedURL != nil {
+	if proxy != nil && proxy.Active && proxy.ParsedURL != nil && !proxy.IsSOCKS5() {
 		proxyURL := proxy.ParsedURL
 		transport.Proxy = func(_ *http.Request) (*url.URL, error) {
 			return proxyURL, nil
@@ -285,7 +285,13 @@ func buildDiagnosticHTTPClient(
 	}
 	transport.TLSClientConfig = tlsCfg
 
-	if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
+	if proxy != nil && proxy.Active && proxy.IsSOCKS5() && tcpTarget != nil {
+		proxyAddr := tcpTarget.ConnectAddr
+		proxyDec := proxy
+		transport.DialContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
+			return dialSOCKS5(dCtx, proxyAddr, proxyDec, addr, opts.DialContext)
+		}
+	} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
 		initialHostPort := t.HostPort
 		connectAddr := tcpTarget.ConnectAddr
 		transport.DialContext = func(dCtx context.Context, network, addr string) (net.Conn, error) {

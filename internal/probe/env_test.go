@@ -19,7 +19,7 @@ func TestResolveProxyAndRedaction(t *testing.T) {
 		"HTTPS_PROXY": "http://alice:supersecret@proxy.corp:8080",
 		"NO_PROXY":    "localhost,10.0.0.0/8,.local",
 	}
-	decision := ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, false)
+	decision := ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, false, "")
 	if !decision.Active {
 		t.Fatal("expected proxy to be active")
 	}
@@ -35,14 +35,20 @@ func TestResolveProxyAndRedaction(t *testing.T) {
 
 	// NO_PROXY match disables proxy.
 	env["NO_PROXY"] = "localhost, .service.internal"
-	decision = ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, false)
+	decision = ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, false, "")
 	if decision.Active || !decision.NoProxyMatched {
 		t.Fatalf("expected NO_PROXY match, got active=%v matched=%v", decision.Active, decision.NoProxyMatched)
 	}
 
+	// Explicit --proxy overrides NO_PROXY and env vars.
+	decision = ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, false, "socks5h://bob:pw@socks.internal:1080")
+	if !decision.Active || !decision.IsSOCKS5() || decision.EnvVar != "--proxy" || decision.RedactedURL != "socks5h://[REDACTED]@socks.internal:1080" {
+		t.Fatalf("explicit --proxy decision unexpected: %+v", decision)
+	}
+
 	// --no-proxy bypasses env proxy.
 	env["NO_PROXY"] = ""
-	decision = ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, true)
+	decision = ResolveProxy(tgt.RawURL, func(k string) string { return env[k] }, true, "")
 	if decision.Active {
 		t.Fatal("expected NoProxy flag to disable proxy")
 	}

@@ -94,6 +94,7 @@ type EnvStage struct {
 	HostsFile                string            `json:"hosts_file,omitempty"`
 	HostsMatches             []HostsMatch      `json:"hosts_matches,omitempty"`
 	ProxyActive              bool              `json:"proxy_active"`
+	ProxyScheme              string            `json:"proxy_scheme,omitempty"`
 	ProxyURL                 string            `json:"proxy_url,omitempty"`
 	ProxyEnvVar              string            `json:"proxy_env_var,omitempty"`
 	ProxyCredentialsRedacted bool              `json:"proxy_credentials_redacted,omitempty"`
@@ -172,9 +173,24 @@ type TLSStage struct {
 	AcceptableCAs       []string            `json:"acceptable_cas,omitempty"`
 	Certificates        []CertInfo          `json:"certificates,omitempty"`
 	PresentationIssues  []PresentationIssue `json:"presentation_issues,omitempty"`
+	OCSP                *OCSPResult         `json:"ocsp,omitempty"`
 	VerifyError         string              `json:"verify_error,omitempty"`
 	ErrorKind           string              `json:"error_kind,omitempty"`
 	Error               string              `json:"error,omitempty"`
+}
+
+// OCSPResult records an opt-in certificate revocation check via OCSP.
+type OCSPResult struct {
+	Checked          bool       `json:"checked"`
+	ResponderURL     string     `json:"responder_url,omitempty"`
+	Status           string     `json:"status"`
+	ProducedAt       *time.Time `json:"produced_at,omitempty"`
+	ThisUpdate       *time.Time `json:"this_update,omitempty"`
+	NextUpdate       *time.Time `json:"next_update,omitempty"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	RevocationReason string     `json:"revocation_reason,omitempty"`
+	FromStaple       bool       `json:"from_staple,omitempty"`
+	Error            string     `json:"error,omitempty"`
 }
 
 // CertInfo describes one certificate presented by the server.

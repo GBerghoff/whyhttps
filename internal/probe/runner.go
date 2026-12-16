@@ -60,7 +60,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 		return rep
 	}
 
-	tlsStage, tlsSession := RunTLS(ctx, t, tcpTarget, opts)
+	tlsStage, tlsSession := RunTLS(ctx, t, tcpTarget, proxy, opts)
 	rep.Stages.TLS = tlsStage
 	rep.TimingsMs.TLS = tlsStage.DurationMs
 

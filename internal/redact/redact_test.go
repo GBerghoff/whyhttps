@@ -76,6 +76,8 @@ func TestProxyURLRedaction(t *testing.T) {
 	}{
 		{"http://proxy.internal:8080", "http://proxy.internal:8080", false},
 		{"http://bob:hunter2@proxy.internal:8080", "http://[REDACTED]@proxy.internal:8080", true},
+		{"socks5://bob:hunter2@proxy.internal:1080", "socks5://[REDACTED]@proxy.internal:1080", true},
+		{"socks5h://bob:hunter2@proxy.internal:1080", "socks5h://[REDACTED]@proxy.internal:1080", true},
 		{"bob:hunter2@proxy.internal:3128", "[REDACTED]@proxy.internal:3128", true},
 		{"proxy.internal:3128", "proxy.internal:3128", false},
 	}
