@@ -120,8 +120,8 @@ whyhttps tui https://prod.example.com --compare https://staging.example.com
 | `1` | Reachable and verified, with warnings (expiring cert, IPv6 blackhole/fallback, chain order, hosts override) |
 | `2` | Invalid arguments, conflicting flags, or invalid target URL |
 | `3` | DNS resolution failure (NXDOMAIN, timeout, no records) |
-| `4` | TCP or HTTP proxy connection failure (refused, timeout, 407 proxy auth) |
-| `5` | TLS or X.509 certificate failure (missing intermediate, mTLS required, expired, wrong SAN, untrusted CA) |
+| `4` | TCP or proxy connection failure (refused, timeout, 407/SOCKS5 auth) |
+| `5` | TLS or X.509 certificate failure (missing intermediate, mTLS required, expired, revoked, wrong SAN, untrusted CA) |
 | `6` | HTTP 4xx/5xx error or redirect loop |
 | `7` | CORS preflight (`OPTIONS`) failure |
 
@@ -151,4 +151,4 @@ A full agent skill is bundled at [`skills/whyhttps/SKILL.md`](skills/whyhttps/SK
 ## Docs
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): pipeline design and two-layer TLS verification
-- [`ROADMAP.md`](ROADMAP.md): v0.1.0 scope and planned releases
+- [`ROADMAP.md`](ROADMAP.md): v0.2.0 scope and planned releases

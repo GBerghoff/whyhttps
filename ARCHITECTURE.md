@@ -14,7 +14,7 @@ Target Parse -> Env/Hosts/Proxy -> DNS & Happy-Eyeballs TCP -> TLS & X.509 Chain
 
 ```
 whyhttps/
-|   |-- cmd/whyhttps/          # Cobra CLI entry point, demo command, flags, TTY guard, exit codes
+|-- cmd/whyhttps/          # Cobra CLI entry point, demo command, flags, TTY guard, exit codes
 |-- internal/
 |   |-- target/            # URL, bare host, IPv4, and bracketed/bare IPv6 normalization
 |   |-- redact/            # Credential redaction for URLs, proxy strings, and HTTP headers
