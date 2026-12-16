@@ -1,0 +1,25 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - misspell
+    - unconvert
+    - unparam
+    - gosec
+    - prealloc
+  exclusions:
+    rules:
+      # G304: File path from variable - expected for CLI reading user-supplied certs and hosts files
+      - linters: [gosec]
+        text: "G304"
+      # G402: InsecureSkipVerify is deliberate for diagnostic handshake inspection before strict verification
+      - linters: [gosec]
+        text: "G402"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
