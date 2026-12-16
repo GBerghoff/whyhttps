@@ -2,7 +2,22 @@
 
 Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while failing in `curl`, Go, or Node.
 
-One command checks local overrides, DNS and Happy-Eyeballs IPv4/IPv6 reachability, proxy tunneling, TLS handshake and X.509 chain presentation, HTTP redirects, timing waterfalls, and CORS preflight rules.
+One command checks local overrides, DNS and Happy-Eyeballs IPv4/IPv6 reachability, HTTP/SOCKS5 proxies, TLS handshake and X.509 chain presentation, optional OCSP revocation, HTTP redirects, timing waterfalls, and CORS preflight rules.
+
+## Quick demo
+
+Try `whyhttps` offline with no Docker or external network required:
+
+```bash
+# Run all 8 live loopback scenarios + comparison
+whyhttps demo
+
+# Interactive TUI across all demo scenarios (cycle with '[' and ']')
+whyhttps demo --tui
+
+# Keep demo endpoints running until Ctrl+C for testing from another terminal
+whyhttps demo --serve
+```
 
 ## Example
 
@@ -63,8 +78,20 @@ whyhttps api.example.com:8443
 # Compact 5-line verdict
 whyhttps https://api.example.com --short
 
-# Deterministic JSON for scripts and AI agents
+# Deterministic JSON or GitHub-flavored Markdown
 whyhttps https://api.example.com --json
+whyhttps https://api.example.com --md
+
+# Opt-in OCSP revocation check
+whyhttps https://api.example.com --ocsp
+
+# Explicit HTTP/HTTPS/SOCKS5 proxy
+whyhttps https://api.example.com --proxy socks5h://127.0.0.1:1080
+
+# Batch check multiple URLs or from file/stdin
+whyhttps https://api.example.com https://auth.example.com --short
+whyhttps --input targets.txt --concurrency 5 --md
+cat targets.txt | whyhttps --input - --json
 
 # Test browser CORS preflight (OPTIONS)
 whyhttps https://api.example.com --origin https://app.example.com \
