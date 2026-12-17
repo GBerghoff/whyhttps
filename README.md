@@ -1,4 +1,4 @@
-<img src="assets/logo.png" alt="whyhttps" width="108" />
+![whyhttps](assets/banner.png)
 
 # whyhttps
 
@@ -6,6 +6,8 @@
 [![Release](https://img.shields.io/github/v/release/GBerghoff/whyhttps)](https://github.com/GBerghoff/whyhttps/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macos%20%7C%20windows-lightgrey)](https://github.com/GBerghoff/whyhttps/releases)
+
+> "Works in the browser, fails in curl" → "Show me exactly why."
 
 Find out why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while breaking in `curl`, Go, or Node.
 
