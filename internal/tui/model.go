@@ -244,12 +244,11 @@ func (m Model) renderTabs() string {
 }
 
 func (m Model) renderFooter() string {
-	parts := []string{"tab/1-5: stage"}
+	stageHint := "tab/1-5: stage"
 	if m.compareTarget != "" {
-		parts[0] = "tab/1-6/c: stage"
+		stageHint = "tab/1-6/c: stage"
 	}
-	parts = append(parts, "j/k: scroll", "r: re-probe", "?: help", "q: quit")
-	return m.theme.Dim.Render(strings.Join(parts, " | "))
+	return m.theme.Dim.Render(stageHint + " | j/k: scroll | r: re-probe | ?: help | q: quit")
 }
 
 func (m Model) renderHelp() string {
