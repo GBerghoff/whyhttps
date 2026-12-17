@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
@@ -74,11 +75,11 @@ func RunCORS(
 
 	stage.DurationMs = elapsedMs(start)
 	stage.StatusCode = resp.StatusCode
-	stage.AllowOrigin = resp.Header.Get("Access-Control-Allow-Origin")
-	stage.AllowMethods = resp.Header.Get("Access-Control-Allow-Methods")
-	stage.AllowHeaders = resp.Header.Get("Access-Control-Allow-Headers")
-	stage.AllowCredentials = resp.Header.Get("Access-Control-Allow-Credentials")
-	stage.Vary = strings.Join(resp.Header.Values("Vary"), ", ")
+	stage.AllowOrigin = redact.SanitizeTerminal(resp.Header.Get("Access-Control-Allow-Origin"))
+	stage.AllowMethods = redact.SanitizeTerminal(resp.Header.Get("Access-Control-Allow-Methods"))
+	stage.AllowHeaders = redact.SanitizeTerminal(resp.Header.Get("Access-Control-Allow-Headers"))
+	stage.AllowCredentials = redact.SanitizeTerminal(resp.Header.Get("Access-Control-Allow-Credentials"))
+	stage.Vary = redact.SanitizeTerminal(strings.Join(resp.Header.Values("Vary"), ", "))
 
 	evaluateCORS(stage, opts.CORSCredentials)
 	return stage

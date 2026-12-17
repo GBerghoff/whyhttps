@@ -21,7 +21,10 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
-const maxInspectBodyBytes = 64 * 1024
+const (
+	maxInspectBodyBytes  = 16 * 1024
+	maxChunkedDrainBytes = 48 * 1024
+)
 
 // RunHTTP performs the HTTP request, traces redirects, records TTFB/Transfer timings,
 // and detects TLS 1.3 post-handshake mTLS rejections.
@@ -190,11 +193,21 @@ func RunHTTP(
 		}
 
 		_ = resp.Body.Close()
+		safeLocation := redact.SanitizeTerminal(location)
 		nextURL, parseErr := curURL.Parse(location)
 		if parseErr != nil {
 			stage.Status = diag.StatusFail
 			stage.ErrorKind = "http_invalid_redirect"
-			stage.Error = fmt.Sprintf("invalid redirect Location %q: %v", location, parseErr)
+			stage.Error = fmt.Sprintf("invalid redirect Location %q: %v", safeLocation, parseErr)
+			stage.Hops = hops
+			stage.DurationMs = elapsedMs(start)
+			return stage, timings
+		}
+		nextScheme := strings.ToLower(nextURL.Scheme)
+		if (nextScheme != "http" && nextScheme != "https") || nextURL.Host == "" {
+			stage.Status = diag.StatusFail
+			stage.ErrorKind = "http_invalid_redirect"
+			stage.Error = fmt.Sprintf("unsupported redirect Location %q (expected http or https URL)", safeLocation)
 			stage.Hops = hops
 			stage.DurationMs = elapsedMs(start)
 			return stage, timings
@@ -212,10 +225,12 @@ func RunHTTP(
 
 		redactedCur, _ := redact.URL(curURL.String())
 		redactedLoc, _ := redact.URL(nextURL.String())
+		redactedCur = redact.SanitizeTerminal(redactedCur)
+		redactedLoc = redact.SanitizeTerminal(redactedLoc)
 		hops = append(hops, diag.RedirectHop{
 			URL:         redactedCur,
 			StatusCode:  resp.StatusCode,
-			Status:      resp.Status,
+			Status:      redact.SanitizeTerminal(resp.Status),
 			Location:    redactedLoc,
 			DurationMs:  hopDur,
 			CrossOrigin: crossOrigin,
@@ -248,23 +263,23 @@ func RunHTTP(
 	defer func() { _ = finalResp.Body.Close() }()
 
 	transferStart := time.Now()
-	bodySnippet, totalRead := readBoundedBody(finalResp.Body, maxInspectBodyBytes)
-	if !firstByteAt.IsZero() {
+	bodySnippet, totalRead := readResponseBody(finalResp, maxInspectBodyBytes, maxChunkedDrainBytes)
+	if len(hops) == 0 && !firstByteAt.IsZero() {
 		timings.Transfer = float64(time.Since(firstByteAt).Microseconds()) / 1000.0
 	} else {
 		timings.Transfer = elapsedMs(transferStart)
 	}
 
 	finalRedacted, _ := redact.URL(curURL.String())
-	stage.FinalURL = finalRedacted
+	stage.FinalURL = redact.SanitizeTerminal(finalRedacted)
 	stage.StatusCode = finalResp.StatusCode
-	stage.HTTPStatus = finalResp.Status
-	stage.Protocol = finalResp.Proto
+	stage.HTTPStatus = redact.SanitizeTerminal(finalResp.Status)
+	stage.Protocol = redact.SanitizeTerminal(finalResp.Proto)
 	stage.Hops = hops
 	stage.Headers = redact.Headers(finalResp.Header)
-	stage.ContentType = finalResp.Header.Get("Content-Type")
+	stage.ContentType = redact.SanitizeTerminal(finalResp.Header.Get("Content-Type"))
 	stage.BodyBytes = totalRead
-	altSvc := strings.Join(finalResp.Header.Values("Alt-Svc"), ", ")
+	altSvc := redact.SanitizeTerminal(strings.Join(finalResp.Header.Values("Alt-Svc"), ", "))
 	if altSvc != "" {
 		stage.AltSvc = altSvc
 		stage.HTTP3Advertised = advertisesHTTP3(altSvc)
@@ -445,13 +460,16 @@ func parseRequestHeaders(raw []string) (http.Header, bool) {
 	h := http.Header{}
 	hasAuth := false
 	for _, line := range raw {
+		if strings.ContainsAny(line, "\r\n\x00") {
+			continue
+		}
 		idx := strings.IndexByte(line, ':')
 		if idx <= 0 {
 			continue
 		}
 		k := strings.TrimSpace(line[:idx])
 		v := strings.TrimSpace(line[idx+1:])
-		if k == "" {
+		if k == "" || containsHeaderControlChars(k) {
 			continue
 		}
 		h.Add(k, v)
@@ -531,11 +549,20 @@ func detectWAFChallenge(statusCode int, h http.Header, body []byte) (bool, strin
 	return false, ""
 }
 
-func readBoundedBody(r io.Reader, limit int64) ([]byte, int64) {
-	limited := io.LimitReader(r, limit)
-	snippet, _ := io.ReadAll(limited)
-	rest, _ := io.Copy(io.Discard, r)
-	return snippet, int64(len(snippet)) + rest
+func readResponseBody(resp *http.Response, inspectLimit, chunkedDrainLimit int64) ([]byte, int64) {
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, inspectLimit))
+	readBytes := int64(len(snippet))
+	if resp.ContentLength >= 0 {
+		if resp.ContentLength > readBytes {
+			return snippet, resp.ContentLength
+		}
+		return snippet, readBytes
+	}
+	if readBytes < inspectLimit || chunkedDrainLimit <= 0 {
+		return snippet, readBytes
+	}
+	extra, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, chunkedDrainLimit))
+	return snippet, readBytes + extra
 }
 
 func isRedirectStatus(code int) bool {

@@ -15,6 +15,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
@@ -189,11 +190,11 @@ func RunHTTP3(
 		return stage
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = readBoundedBody(resp.Body, maxInspectBodyBytes)
+	_, _ = readResponseBody(resp, maxInspectBodyBytes, maxChunkedDrainBytes)
 
 	stage.StatusCode = resp.StatusCode
-	stage.HTTPStatus = resp.Status
-	stage.Protocol = resp.Proto
+	stage.HTTPStatus = redact.SanitizeTerminal(resp.Status)
+	stage.Protocol = redact.SanitizeTerminal(resp.Proto)
 	if stage.Protocol == "" {
 		stage.Protocol = "HTTP/3.0"
 	}

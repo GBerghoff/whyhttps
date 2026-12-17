@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
@@ -27,6 +28,10 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 		}
 		diag.Synthesize(rep)
 		return rep
+	}
+
+	if opts.RootCAs == nil && (t.UsesTLS() || t.IsHTTP()) {
+		go prewarmSystemCertPool()
 	}
 
 	rep := &diag.Report{
@@ -67,6 +72,29 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 		return rep
 	}
 
+	// Run --http3 over QUIC/UDP concurrently with TCP TLS + HTTP so it adds ~0ms wall-clock delay.
+	var (
+		h3Stage *diag.HTTP3Stage
+		h3WG    sync.WaitGroup
+	)
+	if opts.CheckHTTP3 && t.IsHTTP() && t.Scheme == "https" {
+		h3WG.Add(1)
+		go func() {
+			defer h3WG.Done()
+			h3Stage = RunHTTP3(ctx, t, dnsStage, tcpTarget, proxy, opts)
+		}()
+	}
+	finishWithHTTP3 := func() *diag.Report {
+		h3WG.Wait()
+		if h3Stage != nil {
+			rep.Stages.HTTP3 = h3Stage
+			rep.TimingsMs.HTTP3 = h3Stage.DurationMs
+		}
+		rep.TimingsMs.Total = elapsedMs(totalStart)
+		diag.Synthesize(rep)
+		return rep
+	}
+
 	tlsStage, tlsSession := RunTLS(ctx, t, tcpTarget, proxy, opts)
 	defer tlsSession.Close()
 	rep.Stages.TLS = tlsStage
@@ -78,9 +106,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 			Skipped:    true,
 			SkipReason: "STARTTLS non-HTTP protocol (" + t.StartTLS + ")",
 		}
-		rep.TimingsMs.Total = elapsedMs(totalStart)
-		diag.Synthesize(rep)
-		return rep
+		return finishWithHTTP3()
 	}
 
 	// Only skip HTTP if TLS handshake failed completely (not when handshake succeeded with cert verification issues).
@@ -100,9 +126,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 			Skipped:    true,
 			SkipReason: "TLS handshake did not complete",
 		}
-		rep.TimingsMs.Total = elapsedMs(totalStart)
-		diag.Synthesize(rep)
-		return rep
+		return finishWithHTTP3()
 	}
 
 	httpStage, httpTimings := RunHTTP(ctx, t, tcpTarget, proxy, tlsStage, tlsSession, opts)
@@ -117,15 +141,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 		rep.Stages.CORS = RunCORS(ctx, t, tcpTarget, proxy, tlsSession, opts)
 	}
 
-	if opts.CheckHTTP3 && t.IsHTTP() && t.Scheme == "https" {
-		h3Stage := RunHTTP3(ctx, t, dnsStage, tcpTarget, proxy, opts)
-		rep.Stages.HTTP3 = h3Stage
-		rep.TimingsMs.HTTP3 = h3Stage.DurationMs
-	}
-
-	rep.TimingsMs.Total = elapsedMs(totalStart)
-	diag.Synthesize(rep)
-	return rep
+	return finishWithHTTP3()
 }
 
 func stringsHasPrefix(s, prefix string) bool {

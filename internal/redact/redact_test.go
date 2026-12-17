@@ -118,3 +118,19 @@ func TestHeadersRedaction(t *testing.T) {
 		t.Fatalf("WWW-Authenticate should not be redacted, got %q", got["Www-Authenticate"])
 	}
 }
+
+func TestSanitizeTerminalStripsANSIAndOSC52(t *testing.T) {
+	clean := "CN=api.example.com,O=Example Corp"
+	if got := SanitizeTerminal(clean); got != clean {
+		t.Fatalf("SanitizeTerminal(%q) = %q, want unchanged", clean, got)
+	}
+
+	malicious := "evil.example\x1b]52;c;cHduZWQ=\x07\x1b[2J\x00\x9b31m"
+	got := SanitizeTerminal(malicious)
+	if strings.ContainsAny(got, "\x1b\x07\x00") || strings.ContainsRune(got, '\u009b') {
+		t.Fatalf("SanitizeTerminal failed to strip control chars: %q", got)
+	}
+	if got != "evil.example]52;c;cHduZWQ=[2J31m" {
+		t.Fatalf("unexpected sanitized output: %q", got)
+	}
+}

@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ocsp"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 )
 
 const (
@@ -53,7 +56,16 @@ func checkOCSP(
 		}
 	}
 
-	responderURL := leaf.OCSPServer[0]
+	responderURL := redact.SanitizeTerminal(leaf.OCSPServer[0])
+	if err := validateHTTPResponderURL(responderURL); err != nil {
+		return &diag.OCSPResult{
+			Checked:      true,
+			Method:       "ocsp",
+			ResponderURL: responderURL,
+			Status:       "error",
+			Error:        err.Error(),
+		}
+	}
 	if issuer == nil {
 		return &diag.OCSPResult{
 			Checked:      true,
@@ -118,7 +130,7 @@ func checkOCSP(
 		}
 	}
 
-	body, err := io.ReadAll(io.LimitReader(httpResp.Body, maxOCSPRespBytes))
+	body, err := readBoundedExact(httpResp.Body, maxOCSPRespBytes)
 	if err != nil {
 		return &diag.OCSPResult{
 			Checked:      true,
@@ -144,7 +156,10 @@ func checkOCSP(
 }
 
 func checkCRL(ctx context.Context, leaf, issuer *x509.Certificate, proxy *ProxyDecision, opts Options) *diag.OCSPResult {
-	crlURL := leaf.CRLDistributionPoints[0]
+	crlURL := redact.SanitizeTerminal(leaf.CRLDistributionPoints[0])
+	if err := validateHTTPResponderURL(crlURL); err != nil {
+		return &diag.OCSPResult{Checked: true, Method: "crl", ResponderURL: crlURL, Status: "error", Error: err.Error()}
+	}
 	timeout := opts.Timeout
 	if timeout > 8*time.Second {
 		timeout = 8 * time.Second
@@ -173,7 +188,7 @@ func checkCRL(ctx context.Context, leaf, issuer *x509.Certificate, proxy *ProxyD
 		}
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCRLRespBytes))
+	body, err := readBoundedExact(resp.Body, maxCRLRespBytes)
 	if err != nil {
 		return &diag.OCSPResult{Checked: true, Method: "crl", ResponderURL: crlURL, Status: "error", Error: err.Error()}
 	}
@@ -251,7 +266,42 @@ func buildOCSPHTTPClient(proxy *ProxyDecision, opts Options, timeout time.Durati
 	} else {
 		transport.DialContext = opts.DialContext
 	}
-	return &http.Client{Transport: transport, Timeout: timeout}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("exceeded maximum OCSP/CRL redirects (3)")
+			}
+			return validateHTTPResponderURL(req.URL.String())
+		},
+	}
+}
+
+func validateHTTPResponderURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid responder URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("unsupported responder URL scheme %q (expected http or https)", u.Scheme)
+	}
+	if u.Host == "" {
+		return errors.New("responder URL is missing host")
+	}
+	return nil
+}
+
+func readBoundedExact(r io.Reader, maxBytes int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("response exceeded %d byte limit", maxBytes)
+	}
+	return data, nil
 }
 
 func defaultPortForProxy(u *url.URL) string {

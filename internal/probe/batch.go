@@ -3,13 +3,14 @@ package probe
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
 )
 
 const defaultBatchConcurrency = 5
 
-// RunBatch probes multiple targets with bounded concurrency while preserving input order.
+// RunBatch probes multiple targets using a fixed worker pool while preserving input order.
 func RunBatch(ctx context.Context, targets []string, opts Options, concurrency int) *diag.BatchReport {
 	if concurrency <= 0 {
 		concurrency = defaultBatchConcurrency
@@ -22,17 +23,21 @@ func RunBatch(ctx context.Context, targets []string, opts Options, concurrency i
 	}
 
 	results := make([]*diag.Report, len(targets))
-	sem := make(chan struct{}, concurrency)
+	var cursor atomic.Int64
 	var wg sync.WaitGroup
 
-	for i, raw := range targets {
+	for w := 0; w < concurrency; w++ {
 		wg.Add(1)
-		go func(idx int, targetStr string) {
+		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			results[idx] = Run(ctx, targetStr, opts)
-		}(i, raw)
+			for {
+				idx := int(cursor.Add(1) - 1)
+				if idx >= len(targets) {
+					return
+				}
+				results[idx] = Run(ctx, targets[idx], opts)
+			}
+		}()
 	}
 
 	wg.Wait()

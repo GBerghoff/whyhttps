@@ -20,8 +20,20 @@ import (
 	"time"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
+
+var (
+	systemPoolOnce sync.Once
+	systemPoolBase *x509.CertPool
+)
+
+func prewarmSystemCertPool() {
+	systemPoolOnce.Do(func() {
+		systemPoolBase, _ = x509.SystemCertPool()
+	})
+}
 
 type tlsProbeSession struct {
 	mu                  sync.Mutex
@@ -165,7 +177,7 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 	if t.StartTLS != "" {
 		upgraded, banner, stKind, stErr := negotiateStartTLS(dialCtx, rawConn, t.StartTLS)
 		if banner != "" {
-			stage.StartTLSBanner = banner
+			stage.StartTLSBanner = redact.SanitizeTerminal(banner)
 		}
 		if stErr != nil {
 			_ = rawConn.Close()
@@ -242,18 +254,38 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 		return stage, nil
 	}
 
+	if !inspectTLSConnectionState(ctx, t, tlsConn, rootPool, extraRoots, proxy, opts, stage) {
+		_ = tlsConn.Close()
+		return stage, session
+	}
+
+	// Keep the verified/inspected TLS connection open for RunHTTP to reuse on hop 0.
+	_ = tlsConn.SetDeadline(time.Time{})
+	session.setPreHandshakedConn(tlsConn)
+	return stage, session
+}
+
+func inspectTLSConnectionState(
+	ctx context.Context,
+	t *target.Target,
+	tlsConn *tls.Conn,
+	rootPool *x509.CertPool,
+	extraRoots []*x509.Certificate,
+	proxy *ProxyDecision,
+	opts Options,
+	stage *diag.TLSStage,
+) bool {
 	state := tlsConn.ConnectionState()
 	stage.Version = tlsVersionName(state.Version)
 	stage.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
-	stage.ALPN = state.NegotiatedProtocol
+	stage.ALPN = redact.SanitizeTerminal(state.NegotiatedProtocol)
 	stage.OCSPStapled = len(state.OCSPResponse) > 0
 
 	if len(state.PeerCertificates) == 0 {
-		_ = tlsConn.Close()
 		stage.Status = diag.StatusFail
 		stage.ErrorKind = "tls_no_certificates"
 		stage.Error = "server presented no TLS certificates"
-		return stage, session
+		return false
 	}
 
 	now := opts.Now()
@@ -266,7 +298,7 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 		stage.CorporateMITM = &diag.CorporateMITMInfo{
 			Detected: true,
 			Vendor:   vendor,
-			Issuer:   issuer,
+			Issuer:   redact.SanitizeTerminal(issuer),
 			Trusted:  trusted,
 		}
 		if !trusted && (stage.ErrorKind == "untrusted_ca" || stage.ErrorKind == "self_signed_cert") {
@@ -285,15 +317,9 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 				source = "CRL"
 			}
 			stage.Error = fmt.Sprintf("certificate revoked according to %s (%s)", source, ocspRes.ResponderURL)
-			_ = tlsConn.Close()
-			return stage, session
 		}
 	}
-
-	// Keep the verified/inspected TLS connection open for RunHTTP to reuse on hop 0.
-	_ = tlsConn.SetDeadline(time.Time{})
-	session.setPreHandshakedConn(tlsConn)
-	return stage, session
+	return true
 }
 
 func shouldRetryClassicalCurves(err error, clientCertRequested, clientCertSent bool) bool {
@@ -336,13 +362,25 @@ func buildRootPool(opts Options) (*x509.CertPool, []*x509.Certificate, error) {
 		return opts.RootCAs, nil, nil
 	}
 
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
+	prewarmSystemCertPool()
+	envFile := strings.TrimSpace(opts.LookupEnv("SSL_CERT_FILE"))
+	if envFile == "" && opts.CACertFile == "" {
+		if systemPoolBase != nil {
+			return systemPoolBase, nil, nil
+		}
+		return x509.NewCertPool(), nil, nil
+	}
+
+	var pool *x509.CertPool
+	if systemPoolBase != nil {
+		pool = systemPoolBase.Clone()
+	}
+	if pool == nil {
 		pool = x509.NewCertPool()
 	}
 
 	var extraCerts []*x509.Certificate
-	if envFile := strings.TrimSpace(opts.LookupEnv("SSL_CERT_FILE")); envFile != "" {
+	if envFile != "" {
 		if data, readErr := os.ReadFile(envFile); readErr == nil {
 			_ = pool.AppendCertsFromPEM(data)
 			extraCerts = append(extraCerts, parsePEMCerts(data)...)
@@ -514,7 +552,9 @@ func buildCertInfos(certs []*x509.Certificate, now time.Time) []diag.CertInfo {
 		}
 
 		sans := make([]string, 0, len(c.DNSNames)+len(c.IPAddresses))
-		sans = append(sans, c.DNSNames...)
+		for _, dnsName := range c.DNSNames {
+			sans = append(sans, redact.SanitizeTerminal(dnsName))
+		}
 		for _, ip := range c.IPAddresses {
 			sans = append(sans, ip.String())
 		}
@@ -525,16 +565,16 @@ func buildCertInfos(certs []*x509.Certificate, now time.Time) []diag.CertInfo {
 		out = append(out, diag.CertInfo{
 			Index:              i,
 			Role:               role,
-			Subject:            c.Subject.String(),
-			CommonName:         c.Subject.CommonName,
-			Issuer:             c.Issuer.String(),
+			Subject:            redact.SanitizeTerminal(c.Subject.String()),
+			CommonName:         redact.SanitizeTerminal(c.Subject.CommonName),
+			Issuer:             redact.SanitizeTerminal(c.Issuer.String()),
 			IsCA:               c.IsCA,
 			IsSelfSigned:       selfSigned,
 			NotBefore:          c.NotBefore,
 			NotAfter:           c.NotAfter,
 			DaysRemaining:      days,
 			SANs:               sans,
-			AIAIssuingURLs:     append([]string(nil), c.IssuingCertificateURL...),
+			AIAIssuingURLs:     redact.SanitizeSlice(c.IssuingCertificateURL),
 			KeyAlgorithm:       alg,
 			KeyBits:            bits,
 			SignatureAlgorithm: c.SignatureAlgorithm.String(),
@@ -567,7 +607,7 @@ func decodeAcceptableCAs(rawDNs [][]byte) []string {
 		if _, err := asn1.Unmarshal(raw, &rdn); err == nil {
 			var name pkix.Name
 			name.FillFromRDNSequence(&rdn)
-			cas = append(cas, name.String())
+			cas = append(cas, redact.SanitizeTerminal(name.String()))
 		}
 	}
 	return cas
@@ -735,51 +775,10 @@ func dialAndInspectRedirectTLS(
 		return nil, stage, session, handshakeErr
 	}
 
-	state := tlsConn.ConnectionState()
-	stage.Version = tlsVersionName(state.Version)
-	stage.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
-	stage.ALPN = state.NegotiatedProtocol
-	stage.OCSPStapled = len(state.OCSPResponse) > 0
-
-	if len(state.PeerCertificates) == 0 {
-		_ = tlsConn.Close()
-		stage.Status = diag.StatusFail
-		stage.ErrorKind = "tls_no_certificates"
-		stage.Error = "server presented no TLS certificates"
-		return nil, stage, session, errors.New(stage.Error)
-	}
-
-	now := opts.Now()
-	stage.Certificates = buildCertInfos(state.PeerCertificates, now)
-	stage.PresentationIssues = AnalyzePresentation(state.PeerCertificates)
-
 	hopTarget := &target.Target{Host: redirectHost, SNI: redirectSNI}
-	verifyTLSChain(hopTarget, state.PeerCertificates, rootPool, now, stage)
-	if detected, vendor, issuer := DetectCorporateMITM(state.PeerCertificates); detected {
-		trusted := stage.Verified
-		stage.CorporateMITM = &diag.CorporateMITMInfo{
-			Detected: true,
-			Vendor:   vendor,
-			Issuer:   issuer,
-			Trusted:  trusted,
-		}
-		if !trusted && (stage.ErrorKind == "untrusted_ca" || stage.ErrorKind == "self_signed_cert") {
-			stage.ErrorKind = "corporate_mitm_untrusted"
-		}
-	}
-	if opts.CheckOCSP {
-		ocspRes := checkOCSP(ctx, state.PeerCertificates, extraRoots, state.OCSPResponse, proxy, opts)
-		stage.OCSP = ocspRes
-		if ocspRes != nil && ocspRes.Status == "revoked" && stage.Status == diag.StatusOK {
-			stage.Status = diag.StatusFail
-			stage.Verified = false
-			stage.ErrorKind = "cert_revoked"
-			source := "OCSP"
-			if strings.EqualFold(ocspRes.Method, "crl") {
-				source = "CRL"
-			}
-			stage.Error = fmt.Sprintf("certificate revoked according to %s (%s)", source, ocspRes.ResponderURL)
-		}
+	if !inspectTLSConnectionState(ctx, hopTarget, tlsConn, rootPool, extraRoots, proxy, opts, stage) {
+		_ = tlsConn.Close()
+		return nil, stage, session, errors.New(stage.Error)
 	}
 
 	_ = tlsConn.SetDeadline(time.Time{})

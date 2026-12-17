@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 )
 
 // AnalyzePresentation inspects the wire-order certificate slice sent by the server
@@ -19,23 +20,24 @@ func AnalyzePresentation(certs []*x509.Certificate) []diag.PresentationIssue {
 	}
 
 	var issues []diag.PresentationIssue
-	seen := make(map[string]bool, len(certs))
+	seen := make(map[[32]byte]bool, len(certs))
 	distinct := make([]*x509.Certificate, 0, len(certs))
 
 	for _, c := range certs {
 		if c == nil {
 			continue
 		}
-		fp := certFingerprint(c)
-		if seen[fp] {
+		sum := sha256.Sum256(c.Raw)
+		if seen[sum] {
+			name := certDisplayName(c)
 			issues = append(issues, diag.PresentationIssue{
 				Code:    "duplicate",
-				Subject: certDisplayName(c),
-				Detail:  fmt.Sprintf("Certificate %q was sent more than once in the TLS handshake.", certDisplayName(c)),
+				Subject: name,
+				Detail:  fmt.Sprintf("Certificate %q was sent more than once in the TLS handshake.", name),
 			})
 			continue
 		}
-		seen[fp] = true
+		seen[sum] = true
 		distinct = append(distinct, c)
 	}
 
@@ -45,10 +47,11 @@ func AnalyzePresentation(certs []*x509.Certificate) []diag.PresentationIssue {
 
 	for _, c := range distinct {
 		if isGenuinelySelfSigned(c) && len(distinct) > 1 {
+			name := certDisplayName(c)
 			issues = append(issues, diag.PresentationIssue{
 				Code:    "redundant_root",
-				Subject: certDisplayName(c),
-				Detail:  fmt.Sprintf("Server included self-signed root %q; clients ignore it and it adds handshake bytes.", certDisplayName(c)),
+				Subject: name,
+				Detail:  fmt.Sprintf("Server included self-signed root %q; clients ignore it and it adds handshake bytes.", name),
 			})
 		}
 	}
@@ -61,16 +64,17 @@ func AnalyzePresentation(certs []*x509.Certificate) []diag.PresentationIssue {
 		})
 	}
 
-	inChain := make(map[string]bool, len(sorted))
+	inChain := make(map[*x509.Certificate]bool, len(sorted))
 	for _, c := range sorted {
-		inChain[certFingerprint(c)] = true
+		inChain[c] = true
 	}
 	for _, c := range distinct {
-		if !inChain[certFingerprint(c)] {
+		if !inChain[c] {
+			name := certDisplayName(c)
 			issues = append(issues, diag.PresentationIssue{
 				Code:    "unrelated",
-				Subject: certDisplayName(c),
-				Detail:  fmt.Sprintf("Certificate %q does not belong to the leaf certificate chain.", certDisplayName(c)),
+				Subject: name,
+				Detail:  fmt.Sprintf("Certificate %q does not belong to the leaf certificate chain.", name),
 			})
 		}
 	}
@@ -78,15 +82,17 @@ func AnalyzePresentation(certs []*x509.Certificate) []diag.PresentationIssue {
 	if len(sorted) > 0 {
 		terminus := sorted[len(sorted)-1]
 		if !isGenuinelySelfSigned(terminus) && !terminus.IsCA {
-			detail := fmt.Sprintf("Chain stops at non-CA certificate %q; its issuer (%s) was not sent.", certDisplayName(terminus), terminus.Issuer.String())
+			name := certDisplayName(terminus)
+			issuer := redact.SanitizeTerminal(terminus.Issuer.String())
+			detail := fmt.Sprintf("Chain stops at non-CA certificate %q; its issuer (%s) was not sent.", name, issuer)
 			if len(terminus.IssuingCertificateURL) > 0 {
 				detail += " Browsers fetch the AIA URL, but Go, curl, and Node fail."
 			}
 			issues = append(issues, diag.PresentationIssue{
 				Code:    "missing_intermediate",
-				Subject: certDisplayName(terminus),
+				Subject: name,
 				Detail:  detail,
-				AIAURLs: append([]string(nil), terminus.IssuingCertificateURL...),
+				AIAURLs: redact.SanitizeSlice(terminus.IssuingCertificateURL),
 			})
 		}
 	}
@@ -99,40 +105,43 @@ func sortChainLeafFirst(distinct []*x509.Certificate) ([]*x509.Certificate, bool
 		return nil, true
 	}
 
-	leaf := pickLeafCandidate(distinct)
-	sorted := []*x509.Certificate{leaf}
-	used := map[string]bool{certFingerprint(leaf): true}
+	leafIdx := pickLeafCandidateIndex(distinct)
+	sorted := make([]*x509.Certificate, 0, len(distinct))
+	used := make([]bool, len(distinct))
 
-	cur := leaf
+	sorted = append(sorted, distinct[leafIdx])
+	used[leafIdx] = true
+
+	cur := distinct[leafIdx]
 	for !isGenuinelySelfSigned(cur) {
-		var next *x509.Certificate
-		for _, cand := range distinct {
-			if used[certFingerprint(cand)] {
+		nextIdx := -1
+		for i, cand := range distinct {
+			if used[i] {
 				continue
 			}
 			if bytes.Equal(cur.RawIssuer, cand.RawSubject) && cur.CheckSignatureFrom(cand) == nil {
-				next = cand
+				nextIdx = i
 				break
 			}
 		}
-		if next == nil {
+		if nextIdx < 0 {
 			// Fallback to subject/issuer DN match if signature check is unsupported.
-			for _, cand := range distinct {
-				if used[certFingerprint(cand)] {
+			for i, cand := range distinct {
+				if used[i] {
 					continue
 				}
 				if bytes.Equal(cur.RawIssuer, cand.RawSubject) {
-					next = cand
+					nextIdx = i
 					break
 				}
 			}
 		}
-		if next == nil {
+		if nextIdx < 0 {
 			break
 		}
-		sorted = append(sorted, next)
-		used[certFingerprint(next)] = true
-		cur = next
+		sorted = append(sorted, distinct[nextIdx])
+		used[nextIdx] = true
+		cur = distinct[nextIdx]
 	}
 
 	inWireOrder := len(sorted) <= len(distinct)
@@ -147,14 +156,13 @@ func sortChainLeafFirst(distinct []*x509.Certificate) ([]*x509.Certificate, bool
 	return sorted, inWireOrder
 }
 
-func pickLeafCandidate(distinct []*x509.Certificate) *x509.Certificate {
-	// Prefer a non-CA cert that did not issue any other cert in the bundle.
-	for _, c := range distinct {
+func pickLeafCandidateIndex(distinct []*x509.Certificate) int {
+	for i, c := range distinct {
 		if !c.IsCA {
-			return c
+			return i
 		}
 	}
-	return distinct[0]
+	return 0
 }
 
 func isGenuinelySelfSigned(cert *x509.Certificate) bool {
@@ -186,10 +194,10 @@ func certDisplayName(cert *x509.Certificate) string {
 		return ""
 	}
 	if cert.Subject.CommonName != "" {
-		return cert.Subject.CommonName
+		return redact.SanitizeTerminal(cert.Subject.CommonName)
 	}
 	if len(cert.DNSNames) > 0 {
-		return cert.DNSNames[0]
+		return redact.SanitizeTerminal(cert.DNSNames[0])
 	}
-	return cert.Subject.String()
+	return redact.SanitizeTerminal(cert.Subject.String())
 }

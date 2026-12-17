@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 // Placeholder replaces sensitive values in rendered text and JSON output.
@@ -151,20 +152,68 @@ func HeaderValue(name, value string) string {
 	return value
 }
 
-// Headers returns a copy of h with sensitive header values replaced by Placeholder.
+// Headers returns a copy of h with sensitive header values replaced by Placeholder
+// and terminal control sequences stripped from untrusted wire strings.
 func Headers(h http.Header) map[string]string {
 	if len(h) == 0 {
 		return nil
 	}
 	out := make(map[string]string, len(h))
 	for name, vals := range h {
+		safeName := SanitizeTerminal(name)
 		if IsSensitiveHeader(name) {
-			out[name] = Placeholder
+			out[safeName] = Placeholder
 			continue
 		}
-		out[name] = strings.Join(vals, ", ")
+		out[safeName] = SanitizeTerminal(strings.Join(vals, ", "))
 	}
 	return out
+}
+
+// SanitizeTerminal strips C0, DEL, and C1 terminal control characters (such as
+// ANSI CSI and OSC 52 escape sequences) from untrusted network strings.
+// Clean ASCII/UTF-8 strings return s without allocating.
+func SanitizeTerminal(s string) string {
+	needsClean := false
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && width == 1) || isTerminalControl(r) {
+			needsClean = true
+			break
+		}
+		i += width
+	}
+	if !needsClean {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && width == 1) || isTerminalControl(r) {
+			i += width
+			continue
+		}
+		b.WriteRune(r)
+		i += width
+	}
+	return b.String()
+}
+
+// SanitizeSlice returns a slice with terminal control characters stripped from each entry.
+func SanitizeSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = SanitizeTerminal(s)
+	}
+	return out
+}
+
+func isTerminalControl(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
 }
 
 func scrubRawQuery(rawQuery string) (string, bool) {

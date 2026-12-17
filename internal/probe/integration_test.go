@@ -760,4 +760,39 @@ func TestLoopbackTCPProxyHTTPAndCORS(t *testing.T) {
 				repAllowed.ExitCode, repAllowed.RootCauseCode, repAllowed.RootCause)
 		}
 	})
+
+	t.Run("rejects unsafe redirect schemes and caps large streaming bodies", func(t *testing.T) {
+		badRedirPort, stopBadRedir := startHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "file:///etc/passwd")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer stopBadRedir()
+
+		repRedir := Run(context.Background(), "http://127.0.0.1:"+badRedirPort, baseTestOpts(t, pki))
+		if repRedir.ExitCode != diag.ExitHTTP || repRedir.RootCauseCode != "http_error" && repRedir.Stages.HTTP.ErrorKind != "http_invalid_redirect" {
+			t.Fatalf("expected invalid redirect scheme failure, got exit=%d kind=%q",
+				repRedir.ExitCode, repRedir.Stages.HTTP.ErrorKind)
+		}
+
+		// Chunked stream writing up to 4 MiB stops reading promptly after 256 KiB cap.
+		streamPort, stopStream := startHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			chunk := make([]byte, 32*1024)
+			for i := 0; i < 128; i++ {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}))
+		defer stopStream()
+
+		repStream := Run(context.Background(), "http://127.0.0.1:"+streamPort, baseTestOpts(t, pki))
+		if repStream.ExitCode != diag.ExitOK {
+			t.Fatalf("stream probe failed: exit=%d (%s)", repStream.ExitCode, repStream.RootCause)
+		}
+		if repStream.Stages.HTTP.BodyBytes > maxInspectBodyBytes+maxChunkedDrainBytes {
+			t.Fatalf("BodyBytes=%d exceeded bounded drain limit %d",
+				repStream.Stages.HTTP.BodyBytes, maxInspectBodyBytes+maxChunkedDrainBytes)
+		}
+	})
 }

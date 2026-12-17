@@ -275,10 +275,7 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 	var second probeOutcome
 
 	if first.probe.Reachable {
-		grace := 1200 * time.Millisecond
-		if opts.Timeout < grace {
-			grace = opts.Timeout
-		}
+		grace := happyEyeballsGrace(first.probe.DurationMs, opts.Timeout)
 		timer := time.NewTimer(grace)
 		select {
 		case second = <-ch:
@@ -533,6 +530,9 @@ func dialTunnel(
 	targetHostPort string,
 	dialFn func(context.Context, string, string) (net.Conn, error),
 ) (net.Conn, int, string, error) {
+	if containsHeaderControlChars(targetHostPort) {
+		return nil, 0, "", errors.New("invalid proxy CONNECT target host")
+	}
 	conn, err := dialFn(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, 0, "", err
@@ -612,6 +612,32 @@ func readHTTPHeaderStatus(conn net.Conn) (int, string, error) {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode, resp.Status, nil
+}
+
+func happyEyeballsGrace(winnerMs float64, timeout time.Duration) time.Duration {
+	// RFC 8305 style grace window: give the slower address family enough room for
+	// normal routing variance without stalling 1.2s when IPv6 is blackholed.
+	grace := time.Duration(winnerMs*4+150) * time.Millisecond
+	if grace < 250*time.Millisecond {
+		grace = 250 * time.Millisecond
+	}
+	if grace > 600*time.Millisecond {
+		grace = 600 * time.Millisecond
+	}
+	if timeout > 0 && timeout < grace {
+		grace = timeout
+	}
+	return grace
+}
+
+func containsHeaderControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func classifyDNSError(err error) (string, string) {
