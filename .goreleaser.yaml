@@ -76,7 +76,7 @@ homebrew_casks:
     description: "CLI to debug failing or slow HTTPS endpoints"
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/whyhttps"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/whyhttps"]
           end
