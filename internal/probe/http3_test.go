@@ -44,14 +44,15 @@ func startH3LoopbackServer(t *testing.T, pc net.PacketConn, tlsCert tls.Certific
 		Handler:   handler,
 		TLSConfig: cfg,
 	}
-	errCh := make(chan error, 1)
+	doneCh := make(chan struct{})
 	go func() {
-		errCh <- h3Srv.Serve(pc)
+		defer close(doneCh)
+		_ = h3Srv.Serve(pc)
 	}()
 	return func() {
 		_ = h3Srv.Close()
 		_ = pc.Close()
-		<-errCh
+		<-doneCh
 	}
 }
 
