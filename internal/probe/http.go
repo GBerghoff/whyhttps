@@ -14,8 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/net/http2"
-
 	"github.com/GBerghoff/whyhttps/internal/diag"
 	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
@@ -445,7 +443,10 @@ func buildDiagnosticHTTPClientWithRedirectHook(
 		}
 		return tc, err
 	}
-	_ = http2.ConfigureTransport(transport)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	transport.Protocols = protocols
 
 	return &http.Client{
 		Transport: transport,
