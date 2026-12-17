@@ -106,13 +106,14 @@ func NewDemoModel(scenarios []DemoScenario, startIdx int, probeFn ProbeFunc, noC
 	if len(scenarios) == 0 {
 		return NewModel("", "", probe.Options{}, probeFn, nil, nil, noColor)
 	}
-	if startIdx < 0 || startIdx >= len(scenarios) {
-		startIdx = 0
+	idx := 0
+	if startIdx > 0 && startIdx < len(scenarios) {
+		idx = startIdx
 	}
-	sc := scenarios[startIdx]
+	sc := scenarios[idx] // #nosec G602 -- idx is bounded to [0, len(scenarios)-1]
 	m := NewModel(sc.PrimaryTarget, sc.CompareTarget, sc.Opts, probeFn, nil, nil, noColor)
 	m.scenarios = scenarios
-	m.scenarioIdx = startIdx
+	m.scenarioIdx = idx
 	if sc.CompareTarget != "" {
 		m.activeTab = TabCompare
 	}

@@ -30,7 +30,7 @@ func RenderCLI(r *diag.Report, noColor bool) string {
 	if r.RootCauseCode != "" {
 		fmt.Fprintf(&b, "  %s %s\n", th.Key.Render("code"), th.Dim.Render(r.RootCauseCode))
 	}
-	if r.Remediation != "" && !(r.ExitCode == diag.ExitOK && r.Remediation == "None required.") {
+	if r.Remediation != "" && (r.ExitCode != diag.ExitOK || r.Remediation != "None required.") {
 		fmt.Fprintf(&b, "  %s %s\n", th.Key.Render("fix"), th.Value.Render(r.Remediation))
 	}
 

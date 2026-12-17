@@ -104,10 +104,7 @@ func sortChainLeafFirst(distinct []*x509.Certificate) ([]*x509.Certificate, bool
 	used := map[string]bool{certFingerprint(leaf): true}
 
 	cur := leaf
-	for {
-		if isGenuinelySelfSigned(cur) {
-			break
-		}
+	for !isGenuinelySelfSigned(cur) {
 		var next *x509.Certificate
 		for _, cand := range distinct {
 			if used[certFingerprint(cand)] {

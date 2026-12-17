@@ -40,7 +40,7 @@ func startTLSServer(t *testing.T, cfg *tls.Config, handler http.Handler) (string
 		t.Fatalf("listen: %v", err)
 	}
 	tlsLn := tls.NewListener(rawLn, cfg)
-	srv := &http.Server{Handler: handler}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(tlsLn) }()
 	_, port, _ := net.SplitHostPort(rawLn.Addr().String())
 	return port, func() { _ = srv.Close() }
@@ -52,7 +52,7 @@ func startHTTPServer(t *testing.T, handler http.Handler) (string, func()) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &http.Server{Handler: handler}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	return port, func() { _ = srv.Close() }

@@ -39,7 +39,7 @@ func buildBinary(t *testing.T) string {
 	return bin
 }
 
-func runCLI(t *testing.T, bin string, args ...string) (int, string, string) {
+func runCLI(t *testing.T, bin string, args ...string) (int, string) {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
 	// Clear proxy env vars so host settings never interfere with offline tests.
@@ -61,14 +61,14 @@ func runCLI(t *testing.T, bin string, args ...string) (int, string, string) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err == nil {
-		return 0, stdout.String(), stderr.String()
+		return 0, stdout.String()
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), stdout.String(), stderr.String()
+		return exitErr.ExitCode(), stdout.String()
 	}
-	t.Fatalf("unexpected run error: %v", err)
-	return -1, "", ""
+	t.Fatalf("unexpected run error: %v (stderr: %s)", err, stderr.String())
+	return -1, ""
 }
 
 func startCLITestPKIServer(t *testing.T, omitIntermediate bool, expireInDays int) (port string, rootPEMPath string, stop func()) {
@@ -126,10 +126,13 @@ func startCLITestPKIServer(t *testing.T, omitIntermediate bool, expireInDays int
 		t.Fatalf("listen: %v", err)
 	}
 	tlsLn := tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{tlsCert}})
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "ok")
-	})}
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "ok")
+		}),
+	}
 	go func() { _ = srv.Serve(tlsLn) }()
 
 	rootPath := filepath.Join(t.TempDir(), "root.pem")
@@ -144,7 +147,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	// Exit 0: healthy HTTPS
 	okPort, okRoot, stopOK := startCLITestPKIServer(t, false, 90)
 	defer stopOK()
-	code, out, _ := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--cacert", okRoot, "--json", "--no-proxy")
+	code, out := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--cacert", okRoot, "--json", "--no-proxy")
 	if code != diag.ExitOK {
 		t.Fatalf("healthy exit=%d, want 0\nout=%s", code, out)
 	}
@@ -156,7 +159,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	// Exit 1: expiring cert warning with --short and --no-color
 	warnPort, warnRoot, stopWarn := startCLITestPKIServer(t, false, 5)
 	defer stopWarn()
-	code, shortOut, _ := runCLI(t, bin, "https://127.0.0.1:"+warnPort, "--cacert", warnRoot, "--short", "--no-color", "--no-proxy")
+	code, shortOut := runCLI(t, bin, "https://127.0.0.1:"+warnPort, "--cacert", warnRoot, "--short", "--no-color", "--no-proxy")
 	if code != diag.ExitWarn {
 		t.Fatalf("warn exit=%d, want 1\nout=%s", code, shortOut)
 	}
@@ -165,21 +168,21 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	}
 
 	// Exit 2: conflicting flags & invalid target & non-TTY tui
-	code, _, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--json", "--short")
+	code, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--json", "--short")
 	if code != diag.ExitUsage {
 		t.Fatalf("conflict flags exit=%d, want 2", code)
 	}
-	code, _, _ = runCLI(t, bin, "ftp://example.com")
+	code, _ = runCLI(t, bin, "ftp://example.com")
 	if code != diag.ExitUsage {
 		t.Fatalf("bad scheme exit=%d, want 2", code)
 	}
-	code, _, _ = runCLI(t, bin, "tui", "https://127.0.0.1:"+okPort)
+	code, _ = runCLI(t, bin, "tui", "https://127.0.0.1:"+okPort)
 	if code != diag.ExitUsage {
 		t.Fatalf("non-tty tui exit=%d, want 2", code)
 	}
 
 	// Exit 3: DNS failure (deterministic invalid --resolve)
-	code, _, _ = runCLI(t, bin, "https://example.invalid", "--resolve", "not-an-ip", "--no-proxy")
+	code, _ = runCLI(t, bin, "https://example.invalid", "--resolve", "not-an-ip", "--no-proxy")
 	if code != diag.ExitDNS {
 		t.Fatalf("dns exit=%d, want 3", code)
 	}
@@ -188,7 +191,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	closedLn, _ := net.Listen("tcp4", "127.0.0.1:0")
 	_, closedPort, _ := net.SplitHostPort(closedLn.Addr().String())
 	_ = closedLn.Close()
-	code, _, _ = runCLI(t, bin, "https://127.0.0.1:"+closedPort, "--no-proxy")
+	code, _ = runCLI(t, bin, "https://127.0.0.1:"+closedPort, "--no-proxy")
 	if code != diag.ExitConnect {
 		t.Fatalf("tcp refused exit=%d, want 4", code)
 	}
@@ -196,55 +199,58 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	// Exit 5: missing intermediate
 	badChainPort, badChainRoot, stopBad := startCLITestPKIServer(t, true, 90)
 	defer stopBad()
-	code, tlsOut, _ := runCLI(t, bin, "https://127.0.0.1:"+badChainPort, "--cacert", badChainRoot, "--json", "--no-proxy")
+	code, tlsOut := runCLI(t, bin, "https://127.0.0.1:"+badChainPort, "--cacert", badChainRoot, "--json", "--no-proxy")
 	if code != diag.ExitTLS || !strings.Contains(tlsOut, "missing_intermediate") {
 		t.Fatalf("missing intermediate exit=%d, want 5\nout=%s", code, tlsOut)
 	}
 
 	// Compare mode: healthy vs missing intermediate -> exit 5
-	code, cmpOut, _ := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--no-color", "--no-proxy")
+	code, cmpOut := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--no-color", "--no-proxy")
 	if code != diag.ExitTLS || !strings.Contains(cmpOut, "whyhttps compare") {
 		t.Fatalf("compare exit=%d, want 5\nout=%s", code, cmpOut)
 	}
 
 	// Exit 6 & Exit 7: HTTP 500 & CORS fail
 	httpLn, _ := net.Listen("tcp4", "127.0.0.1:0")
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if r.URL.Path == "/cors" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	})}
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.URL.Path == "/cors" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}),
+	}
 	go func() { _ = srv.Serve(httpLn) }()
 	defer func() { _ = srv.Close() }()
 	_, hp, _ := net.SplitHostPort(httpLn.Addr().String())
 
-	code, _, _ = runCLI(t, bin, "http://127.0.0.1:"+hp, "--no-proxy")
+	code, _ = runCLI(t, bin, "http://127.0.0.1:"+hp, "--no-proxy")
 	if code != diag.ExitHTTP {
 		t.Fatalf("http 500 exit=%d, want 6", code)
 	}
-	code, _, _ = runCLI(t, bin, "http://127.0.0.1:"+hp+"/cors", "--origin", "https://app.example", "--no-proxy")
+	code, _ = runCLI(t, bin, "http://127.0.0.1:"+hp+"/cors", "--origin", "https://app.example", "--no-proxy")
 	if code != diag.ExitCORS {
 		t.Fatalf("cors fail exit=%d, want 7", code)
 	}
 
 	// Markdown single and compare modes.
-	code, mdOut, _ := runCLI(t, bin, "https://127.0.0.1:"+badChainPort, "--cacert", badChainRoot, "--md", "--no-proxy")
+	code, mdOut := runCLI(t, bin, "https://127.0.0.1:"+badChainPort, "--cacert", badChainRoot, "--md", "--no-proxy")
 	if code != diag.ExitTLS || !strings.Contains(mdOut, "## whyhttps:") || !strings.Contains(mdOut, "missing_intermediate") {
 		t.Fatalf("md mode unexpected: code=%d out=%s", code, mdOut)
 	}
-	code, cmpMD, _ := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--md", "--no-proxy")
+	code, cmpMD := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--md", "--no-proxy")
 	if code != diag.ExitTLS || !strings.Contains(cmpMD, "## whyhttps compare") {
 		t.Fatalf("compare md unexpected: code=%d out=%s", code, cmpMD)
 	}
 
 	// Batch mode: positional args, --input file, and stdin ('-').
-	code, batchJSON, _ := runCLI(t, bin, "https://127.0.0.1:"+okPort, "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--json", "--no-proxy", "--concurrency", "2")
+	code, batchJSON := runCLI(t, bin, "https://127.0.0.1:"+okPort, "https://127.0.0.1:"+badChainPort, "--cacert", okRoot, "--json", "--no-proxy", "--concurrency", "2")
 	if code != diag.ExitTLS {
 		t.Fatalf("batch positional exit=%d, want 5\nout=%s", code, batchJSON)
 	}
@@ -255,7 +261,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 
 	targetsFile := filepath.Join(t.TempDir(), "targets.txt")
 	_ = os.WriteFile(targetsFile, []byte("# comment\nhttps://127.0.0.1:"+okPort+"\nhttp://127.0.0.1:"+hp+"\n"), 0o600)
-	code, batchMD, _ := runCLI(t, bin, "--input", targetsFile, "--cacert", okRoot, "--md", "--no-proxy")
+	code, batchMD := runCLI(t, bin, "--input", targetsFile, "--cacert", okRoot, "--md", "--no-proxy")
 	if code != diag.ExitHTTP || !strings.Contains(batchMD, "## whyhttps batch") {
 		t.Fatalf("batch --input --md exit=%d, want 6\nout=%s", code, batchMD)
 	}
@@ -268,7 +274,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	}
 
 	// Proxy flag conflict validation.
-	code, _, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--proxy", "socks5://127.0.0.1:1080", "--no-proxy")
+	code, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--proxy", "socks5://127.0.0.1:1080", "--no-proxy")
 	if code != diag.ExitUsage {
 		t.Fatalf("--proxy + --no-proxy exit=%d, want 2", code)
 	}
@@ -277,22 +283,22 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 func TestCLIDemoSubcommand(t *testing.T) {
 	bin := buildBinary(t)
 
-	code, out, _ := runCLI(t, bin, "demo", "--no-color")
+	code, out := runCLI(t, bin, "demo", "--no-color")
 	if code != 0 || !strings.Contains(out, "whyhttps demo") || !strings.Contains(out, "ocsp-revoked") {
 		t.Fatalf("demo default failed: code=%d out=%s", code, out)
 	}
 
-	code, shortOut, _ := runCLI(t, bin, "demo", "--short", "--no-color")
+	code, shortOut := runCLI(t, bin, "demo", "--short", "--no-color")
 	if code != 0 || !strings.Contains(shortOut, "missing-intermediate") || !strings.Contains(shortOut, "bad-cors") {
 		t.Fatalf("demo --short failed: code=%d out=%s", code, shortOut)
 	}
 
-	code, mdOut, _ := runCLI(t, bin, "demo", "--md")
+	code, mdOut := runCLI(t, bin, "demo", "--md")
 	if code != 0 || !strings.Contains(mdOut, "## whyhttps demo") || !strings.Contains(mdOut, "## whyhttps compare") {
 		t.Fatalf("demo --md failed: code=%d out=%s", code, mdOut)
 	}
 
-	code, jsonOut, _ := runCLI(t, bin, "demo", "--json")
+	code, jsonOut := runCLI(t, bin, "demo", "--json")
 	if code != 0 {
 		t.Fatalf("demo --json exit=%d, want 0", code)
 	}
@@ -304,12 +310,12 @@ func TestCLIDemoSubcommand(t *testing.T) {
 		t.Fatalf("demo --json invalid shape: err=%v out=%s", err, jsonOut)
 	}
 
-	code, singleOut, _ := runCLI(t, bin, "demo", "missing-intermediate", "--json")
+	code, singleOut := runCLI(t, bin, "demo", "missing-intermediate", "--json")
 	if code != 0 || !strings.Contains(singleOut, "missing_intermediate") {
 		t.Fatalf("demo single scenario failed: code=%d out=%s", code, singleOut)
 	}
 
-	code, _, _ = runCLI(t, bin, "demo", "unknown-scenario")
+	code, _ = runCLI(t, bin, "demo", "unknown-scenario")
 	if code != diag.ExitUsage {
 		t.Fatalf("demo unknown scenario exit=%d, want 2", code)
 	}

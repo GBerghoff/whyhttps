@@ -11,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -55,6 +56,7 @@ func RunHTTP(
 	maxHops := opts.MaxRedirects
 
 	var finalResp *http.Response
+	var traceMu sync.Mutex
 	var firstByteAt time.Time
 	var wroteReqAt time.Time
 
@@ -74,14 +76,18 @@ func RunHTTP(
 		if hopIdx == 0 {
 			trace := &httptrace.ClientTrace{
 				WroteRequest: func(_ httptrace.WroteRequestInfo) {
+					traceMu.Lock()
 					if wroteReqAt.IsZero() {
 						wroteReqAt = time.Now()
 					}
+					traceMu.Unlock()
 				},
 				GotFirstResponseByte: func() {
+					traceMu.Lock()
 					if firstByteAt.IsZero() {
 						firstByteAt = time.Now()
 					}
+					traceMu.Unlock()
 				},
 			}
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
@@ -117,11 +123,16 @@ func RunHTTP(
 		}
 
 		hopDur := elapsedMs(hopStart)
-		if hopIdx == 0 && !firstByteAt.IsZero() {
-			if !wroteReqAt.IsZero() && firstByteAt.After(wroteReqAt) {
-				timings.TTFB = float64(firstByteAt.Sub(wroteReqAt).Microseconds()) / 1000.0
-			} else {
-				timings.TTFB = hopDur
+		if hopIdx == 0 {
+			traceMu.Lock()
+			fb, wr := firstByteAt, wroteReqAt
+			traceMu.Unlock()
+			if !fb.IsZero() {
+				if !wr.IsZero() && fb.After(wr) {
+					timings.TTFB = float64(fb.Sub(wr).Microseconds()) / 1000.0
+				} else {
+					timings.TTFB = hopDur
+				}
 			}
 		}
 

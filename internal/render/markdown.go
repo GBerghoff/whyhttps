@@ -22,7 +22,7 @@ func RenderMarkdown(r *diag.Report) string {
 	fmt.Fprintf(&b, "## whyhttps: `%s`\n\n", targetLabel)
 	fmt.Fprintf(&b, "**Verdict:** `%s` (exit `%d`, `%s`)\n\n", strings.ToUpper(r.Verdict), r.ExitCode, r.RootCauseCode)
 	fmt.Fprintf(&b, "- **Cause:** %s\n", r.RootCause)
-	if r.Remediation != "" && !(r.ExitCode == diag.ExitOK && r.Remediation == "None required.") {
+	if r.Remediation != "" && (r.ExitCode != diag.ExitOK || r.Remediation != "None required.") {
 		fmt.Fprintf(&b, "- **Fix:** %s\n", r.Remediation)
 	}
 

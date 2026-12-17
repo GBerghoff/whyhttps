@@ -22,6 +22,10 @@ linters:
       # G704: SSRF via taint analysis is expected for a diagnostic tool targeting user-supplied URLs
       - linters: [gosec]
         text: "G704"
+      # Test files intentionally construct fake credential URLs for redaction tests and spawn the built CLI binary
+      - path: _test\.go
+        linters: [gosec]
+        text: "G101|G204"
 
 issues:
   max-issues-per-linter: 0
