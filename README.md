@@ -2,7 +2,9 @@
 
 Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while failing in `curl`, Go, or Node.
 
-One command checks local overrides, DNS and Happy-Eyeballs IPv4/IPv6 reachability, HTTP/SOCKS5 proxies, TLS handshake, corporate MITM inspection proxies, X.509 chain presentation, optional OCSP/CRL revocation, HTTP redirects, `Alt-Svc: h3` hints, timing waterfalls, and CORS preflight rules.
+One command checks local overrides, DNS and Happy-Eyeballs IPv4/IPv6 reachability, HTTP/SOCKS5 proxies, STARTTLS handshakes (`smtp://`, `imap://`, `postgres://`), TLS/X.509 chain presentation, corporate MITM inspection proxies, opt-in OCSP/CRL revocation, HTTP redirects, `Alt-Svc: h3` / `--http3` QUIC checks, timing waterfalls, and CORS preflight rules.
+
+![whyhttps demo](assets/demo.gif)
 
 ## Quick demo
 
@@ -94,9 +96,18 @@ whyhttps api.example.com:8443
 # Compact 5-line verdict
 whyhttps https://api.example.com --short
 
-# Deterministic JSON or GitHub-flavored Markdown
+# Deterministic JSON, Markdown, or saved snapshot file
 whyhttps https://api.example.com --json
+whyhttps https://api.example.com -o report.json
 whyhttps https://api.example.com --md
+
+# HTTP/3 (QUIC/UDP) reachability alongside TCP HTTPS
+whyhttps https://api.example.com --http3
+
+# STARTTLS inspection for SMTP, IMAP, and PostgreSQL
+whyhttps postgres://db.example.com:5432
+whyhttps smtp://mail.example.com:587
+whyhttps mail.internal:143 --starttls auto
 
 # Opt-in OCSP/CRL revocation check
 whyhttps https://api.example.com --ocsp
@@ -120,13 +131,27 @@ whyhttps https://mtls.corp --cert client.pem --key client.key
 # Bypass DNS or test SNI virtual hosting
 whyhttps https://api.example.com --resolve 127.0.0.1 --sni api.example.com
 
-# Compare two endpoints side by side
+# Compare two live URLs or saved JSON snapshots across environments
 whyhttps https://prod.example.com --compare https://staging.example.com
+whyhttps laptop.json --compare ci.json
 
 # Interactive TUI (tabbed stage inspector, live 'r' re-probe)
 whyhttps https://api.example.com --tui
 whyhttps tui https://prod.example.com --compare https://staging.example.com
 ```
+
+## GitHub Actions
+
+```yaml
+- uses: GBerghoff/whyhttps@v0.3.0
+  with:
+    targets: |
+      https://api.example.com
+      https://auth.example.com
+    args: "--http3 --ocsp"
+```
+
+The action posts a Markdown report to the job summary and sets the `exit-code` output.
 
 ## Exit codes
 
@@ -167,4 +192,4 @@ A full agent skill is bundled at [`skills/whyhttps/SKILL.md`](skills/whyhttps/SK
 ## Docs
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): pipeline design and two-layer TLS verification
-- [`ROADMAP.md`](ROADMAP.md): v0.2.0 scope and planned releases
+- [`ROADMAP.md`](ROADMAP.md): v0.3.0 shipped capabilities and non-goals

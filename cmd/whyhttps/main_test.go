@@ -278,6 +278,35 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	if code != diag.ExitUsage {
 		t.Fatalf("--proxy + --no-proxy exit=%d, want 2", code)
 	}
+
+	// STARTTLS / HTTP3 conflict validation & -o snapshot saving + file-aware --compare.
+	code, _ = runCLI(t, bin, "smtp://127.0.0.1:"+okPort, "--http3", "--starttls", "smtp")
+	if code != diag.ExitUsage {
+		t.Fatalf("--http3 + --starttls exit=%d, want 2", code)
+	}
+
+	snap1 := filepath.Join(t.TempDir(), "healthy.json")
+	snap2 := filepath.Join(t.TempDir(), "badchain.json")
+	code, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--cacert", okRoot, "--no-proxy", "-o", snap1, "--short", "--no-color")
+	if code != diag.ExitOK {
+		t.Fatalf("-o healthy snapshot exit=%d, want 0", code)
+	}
+	code, _ = runCLI(t, bin, "https://127.0.0.1:"+badChainPort, "--cacert", badChainRoot, "--no-proxy", "-o", snap2, "--short", "--no-color")
+	if code != diag.ExitTLS {
+		t.Fatalf("-o badchain snapshot exit=%d, want 5", code)
+	}
+
+	// Compare two saved snapshots without any network access.
+	code, snapCmpOut := runCLI(t, bin, snap1, "--compare", snap2, "--md")
+	if code != diag.ExitTLS || !strings.Contains(snapCmpOut, "## whyhttps compare") || !strings.Contains(snapCmpOut, "missing_intermediate") {
+		t.Fatalf("snapshot compare unexpected: exit=%d out=%s", code, snapCmpOut)
+	}
+
+	// Compare live endpoint against saved snapshot.
+	code, mixedCmpOut := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", snap2, "--cacert", okRoot, "--no-proxy", "--no-color")
+	if code != diag.ExitTLS || !strings.Contains(mixedCmpOut, "whyhttps compare") {
+		t.Fatalf("live vs snapshot compare unexpected: exit=%d out=%s", code, mixedCmpOut)
+	}
 }
 
 func TestCLIDemoSubcommand(t *testing.T) {

@@ -13,7 +13,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	opts = opts.withDefaults()
 	totalStart := time.Now()
 
-	t, err := target.Parse(rawTarget, opts.SNI)
+	t, err := target.ParseWithStartTLS(rawTarget, opts.SNI, opts.StartTLS)
 	if err != nil {
 		rep := &diag.Report{
 			SchemaVersion: diag.SchemaVersion,
@@ -22,7 +22,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 			ExitCode:      diag.ExitUsage,
 			RootCauseCode: "invalid_target",
 			RootCause:     err.Error(),
-			Remediation:   "Provide a valid HTTP/HTTPS URL, hostname, or IP[:port] (for example: whyhttps https://example.com).",
+			Remediation:   "Provide a valid HTTP/HTTPS or STARTTLS target (for example: whyhttps https://example.com or whyhttps smtp://mail.example.com).",
 			Warnings:      []diag.Warning{},
 		}
 		diag.Synthesize(rep)
@@ -36,6 +36,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 			Raw:           t.Raw,
 			URL:           t.RedactedURL,
 			Scheme:        t.Scheme,
+			StartTLS:      t.StartTLS,
 			Host:          t.Host,
 			Port:          t.Port,
 			SNI:           t.SNI,
@@ -56,6 +57,11 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	rep.TimingsMs.TCP = tcpStage.DurationMs
 
 	if dnsStage.Status == diag.StatusFail || tcpStage.Status == diag.StatusFail {
+		if opts.CheckHTTP3 && t.IsHTTP() && t.Scheme == "https" && dnsStage.Status != diag.StatusFail && (proxy == nil || !proxy.Active) {
+			h3Stage := RunHTTP3(ctx, t, dnsStage, tcpTarget, proxy, opts)
+			rep.Stages.HTTP3 = h3Stage
+			rep.TimingsMs.HTTP3 = h3Stage.DurationMs
+		}
 		rep.TimingsMs.Total = elapsedMs(totalStart)
 		diag.Synthesize(rep)
 		return rep
@@ -66,6 +72,17 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	rep.Stages.TLS = tlsStage
 	rep.TimingsMs.TLS = tlsStage.DurationMs
 
+	if t.StartTLS != "" {
+		rep.Stages.HTTP = &diag.HTTPStage{
+			Status:     diag.StatusSkip,
+			Skipped:    true,
+			SkipReason: "STARTTLS non-HTTP protocol (" + t.StartTLS + ")",
+		}
+		rep.TimingsMs.Total = elapsedMs(totalStart)
+		diag.Synthesize(rep)
+		return rep
+	}
+
 	// Only skip HTTP if TLS handshake failed completely (not when handshake succeeded with cert verification issues).
 	handshakeAborted := t.Scheme == "https" && (tlsStage.ErrorKind == "mtls_required" ||
 		tlsStage.ErrorKind == "tls_not_https" ||
@@ -73,6 +90,8 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 		tlsStage.ErrorKind == "client_cert_load_failed" ||
 		tlsStage.ErrorKind == "ca_load_failed" ||
 		tlsStage.ErrorKind == "tls_no_certificates" ||
+		tlsStage.ErrorKind == "starttls_not_supported" ||
+		tlsStage.ErrorKind == "starttls_failed" ||
 		stringsHasPrefix(tlsStage.ErrorKind, "tcp_"))
 
 	if handshakeAborted {
@@ -93,6 +112,12 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 
 	if opts.Origin != "" && (tlsStage == nil || tlsStage.ErrorKind != "mtls_required") {
 		rep.Stages.CORS = RunCORS(ctx, t, tcpTarget, proxy, tlsSession, opts)
+	}
+
+	if opts.CheckHTTP3 && t.IsHTTP() && t.Scheme == "https" {
+		h3Stage := RunHTTP3(ctx, t, dnsStage, tcpTarget, proxy, opts)
+		rep.Stages.HTTP3 = h3Stage
+		rep.TimingsMs.HTTP3 = h3Stage.DurationMs
 	}
 
 	rep.TimingsMs.Total = elapsedMs(totalStart)

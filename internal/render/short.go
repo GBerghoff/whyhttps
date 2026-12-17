@@ -27,8 +27,13 @@ func RenderShort(r *diag.Report, noColor bool) string {
 	if r.ExitCode != diag.ExitOK && r.Remediation != "" {
 		fmt.Fprintf(&b, "fix:     %s\n", r.Remediation)
 	}
-	fmt.Fprintf(&b, "timings: dns=%.1fms tcp=%.1fms tls=%.1fms ttfb=%.1fms total=%.1fms\n",
-		r.TimingsMs.DNS, r.TimingsMs.TCP, r.TimingsMs.TLS, r.TimingsMs.TTFB, r.TimingsMs.Total)
+	if r.TimingsMs.HTTP3 > 0 {
+		fmt.Fprintf(&b, "timings: dns=%.1fms tcp=%.1fms tls=%.1fms ttfb=%.1fms http3=%.1fms total=%.1fms\n",
+			r.TimingsMs.DNS, r.TimingsMs.TCP, r.TimingsMs.TLS, r.TimingsMs.TTFB, r.TimingsMs.HTTP3, r.TimingsMs.Total)
+	} else {
+		fmt.Fprintf(&b, "timings: dns=%.1fms tcp=%.1fms tls=%.1fms ttfb=%.1fms total=%.1fms\n",
+			r.TimingsMs.DNS, r.TimingsMs.TCP, r.TimingsMs.TLS, r.TimingsMs.TTFB, r.TimingsMs.Total)
+	}
 
 	return b.String()
 }

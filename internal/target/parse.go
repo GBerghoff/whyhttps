@@ -20,6 +20,7 @@ type Target struct {
 	URL           string
 	RedactedURL   string
 	Scheme        string
+	StartTLS      string
 	Host          string
 	Port          string
 	HostPort      string
@@ -31,8 +32,29 @@ type Target struct {
 	RawURL        *url.URL
 }
 
+// UsesTLS reports whether the target requires a TLS handshake (HTTPS or STARTTLS).
+func (t *Target) UsesTLS() bool {
+	if t == nil {
+		return false
+	}
+	return t.Scheme == "https" || t.StartTLS != ""
+}
+
+// IsHTTP reports whether the target speaks HTTP/HTTPS rather than a STARTTLS protocol.
+func (t *Target) IsHTTP() bool {
+	if t == nil {
+		return false
+	}
+	return (t.Scheme == "http" || t.Scheme == "https") && t.StartTLS == ""
+}
+
 // Parse normalizes a URL, host, host:port, IPv4, or IPv6 literal into a Target.
 func Parse(raw, sniOverride string) (*Target, error) {
+	return ParseWithStartTLS(raw, sniOverride, "")
+}
+
+// ParseWithStartTLS normalizes a target input and validates any STARTTLS protocol selection.
+func ParseWithStartTLS(raw, sniOverride, startTLSOverride string) (*Target, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, errors.New("target URL or host cannot be empty")
@@ -41,6 +63,11 @@ func Parse(raw, sniOverride string) (*Target, error) {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
 			return nil, fmt.Errorf("target %q contains whitespace or control characters", raw)
 		}
+	}
+
+	normStartTLS, err := normalizeStartTLS(startTLSOverride)
+	if err != nil {
+		return nil, err
 	}
 
 	normalized, assumed, err := normalizeInput(trimmed)
@@ -53,11 +80,25 @@ func Parse(raw, sniOverride string) (*Target, error) {
 		return nil, fmt.Errorf("invalid target URL %q: %w", raw, err)
 	}
 
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("unsupported URL scheme %q (expected http or https)", u.Scheme)
+	scheme := normalizeScheme(u.Scheme)
+	if !isSupportedScheme(scheme) {
+		return nil, fmt.Errorf("unsupported URL scheme %q (expected http, https, smtp, imap, or postgres)", u.Scheme)
 	}
-	u.Scheme = scheme
+
+	var startTLS string
+	if isStartTLSScheme(scheme) {
+		if normStartTLS != "" && normStartTLS != "auto" && normStartTLS != scheme {
+			return nil, fmt.Errorf("conflicting target scheme %q and --starttls %q", scheme, normStartTLS)
+		}
+		startTLS = scheme
+	} else if !assumed {
+		if normStartTLS != "" && normStartTLS != "auto" {
+			return nil, fmt.Errorf("conflicting target scheme %q and --starttls %q", scheme, normStartTLS)
+		}
+	} else if normStartTLS != "" && normStartTLS != "auto" {
+		scheme = normStartTLS
+		startTLS = normStartTLS
+	}
 
 	host := unescapeZoneHost(u.Hostname())
 	if host == "" {
@@ -71,12 +112,18 @@ func Parse(raw, sniOverride string) (*Target, error) {
 			return nil, fmt.Errorf("invalid port %q in target %q (must be 1-65535)", port, raw)
 		}
 	} else {
-		if scheme == "http" {
-			port = "80"
-		} else {
-			port = "443"
+		port = defaultPortForScheme(scheme)
+	}
+
+	if normStartTLS == "auto" && startTLS == "" {
+		if inferred := inferStartTLSByPort(port); inferred != "" {
+			startTLS = inferred
+			if assumed {
+				scheme = inferred
+			}
 		}
 	}
+	u.Scheme = scheme
 
 	isIP := false
 	ipVersion := 0
@@ -90,7 +137,7 @@ func Parse(raw, sniOverride string) (*Target, error) {
 	}
 
 	sni := strings.TrimSpace(sniOverride)
-	if sni == "" && !isIP && scheme == "https" {
+	if sni == "" && !isIP && (scheme == "https" || startTLS != "") {
 		sni = host
 	}
 
@@ -110,6 +157,7 @@ func Parse(raw, sniOverride string) (*Target, error) {
 		URL:           fullURL,
 		RedactedURL:   redactedURL,
 		Scheme:        scheme,
+		StartTLS:      startTLS,
 		Host:          host,
 		Port:          port,
 		HostPort:      net.JoinHostPort(host, port),
@@ -120,6 +168,72 @@ func Parse(raw, sniOverride string) (*Target, error) {
 		SchemeAssumed: assumed,
 		RawURL:        u,
 	}, nil
+}
+
+func normalizeScheme(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "postgresql" {
+		return "postgres"
+	}
+	return s
+}
+
+func isSupportedScheme(scheme string) bool {
+	switch scheme {
+	case "http", "https", "smtp", "imap", "postgres":
+		return true
+	default:
+		return false
+	}
+}
+
+func isStartTLSScheme(scheme string) bool {
+	switch scheme {
+	case "smtp", "imap", "postgres":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeStartTLS(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "auto", "smtp", "imap", "postgres":
+		return s, nil
+	case "postgresql":
+		return "postgres", nil
+	default:
+		return "", fmt.Errorf("unsupported --starttls protocol %q (expected auto, smtp, imap, or postgres)", raw)
+	}
+}
+
+func defaultPortForScheme(scheme string) string {
+	switch scheme {
+	case "http":
+		return "80"
+	case "smtp":
+		return "587"
+	case "imap":
+		return "143"
+	case "postgres":
+		return "5432"
+	default:
+		return "443"
+	}
+}
+
+func inferStartTLSByPort(port string) string {
+	switch port {
+	case "25", "587":
+		return "smtp"
+	case "143":
+		return "imap"
+	case "5432":
+		return "postgres"
+	default:
+		return ""
+	}
 }
 
 func normalizeInput(s string) (string, bool, error) {

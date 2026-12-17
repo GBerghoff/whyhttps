@@ -67,9 +67,22 @@ func RenderMarkdown(r *diag.Report) string {
 	}
 	if tls := r.Stages.TLS; tls != nil {
 		detail := tls.SkipReason
+		if tls.StartTLSProtocol != "" {
+			prefix := "STARTTLS=" + tls.StartTLSProtocol
+			if detail != "" {
+				detail = prefix + "; " + detail
+			} else {
+				detail = prefix
+			}
+		}
 		if !tls.Skipped {
 			if tls.Version != "" {
-				detail = fmt.Sprintf("%s (%s, verified=%v)", tls.Version, orNone(tls.ALPN), tls.Verified)
+				verStr := fmt.Sprintf("%s (%s, verified=%v)", tls.Version, orNone(tls.ALPN), tls.Verified)
+				if tls.StartTLSProtocol != "" {
+					detail = "STARTTLS=" + tls.StartTLSProtocol + "; " + verStr
+				} else {
+					detail = verStr
+				}
 			}
 			if tls.ErrorKind != "" {
 				detail += "; " + tls.ErrorKind
@@ -103,6 +116,17 @@ func RenderMarkdown(r *diag.Report) string {
 			}
 		}
 		fmt.Fprintf(&b, "| HTTP | `%s` | %s |\n", h.Status, mdCell(detail))
+	}
+	if h3 := r.Stages.HTTP3; h3 != nil && h3.Enabled {
+		detail := h3.SkipReason
+		if !h3.Skipped {
+			if h3.StatusCode > 0 {
+				detail = fmt.Sprintf("%s (%s, alpn=%s, quic=%.1fms)", h3.HTTPStatus, h3.Protocol, h3.ALPN, h3.QUICMs)
+			} else if h3.ErrorKind != "" {
+				detail = fmt.Sprintf("%s: %s", h3.ErrorKind, h3.Error)
+			}
+		}
+		fmt.Fprintf(&b, "| HTTP/3 | `%s` | %s |\n", h3.Status, mdCell(detail))
 	}
 	if c := r.Stages.CORS; c != nil && c.Enabled {
 		detail := fmt.Sprintf("HTTP %d, ACAO=`%s`", c.StatusCode, c.AllowOrigin)

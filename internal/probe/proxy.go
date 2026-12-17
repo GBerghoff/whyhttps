@@ -134,9 +134,16 @@ func matchNoProxy(targetURL *url.URL, noProxy string) (bool, string) {
 	host := strings.ToLower(targetURL.Hostname())
 	port := targetURL.Port()
 	if port == "" {
-		if targetURL.Scheme == "http" {
+		switch strings.ToLower(targetURL.Scheme) {
+		case "http":
 			port = "80"
-		} else {
+		case "smtp":
+			port = "587"
+		case "imap":
+			port = "143"
+		case "postgres", "postgresql":
+			port = "5432"
+		default:
 			port = "443"
 		}
 	}

@@ -25,6 +25,9 @@ Always pass `--json` (or `--short`) when running from an agent. Do not run `--tu
 | General failure or slow connection | `whyhttps https://api.example.com --json` |
 | Quick 5-line summary | `whyhttps https://api.example.com --short` |
 | Markdown report for PR/issue | `whyhttps https://api.example.com --md` |
+| HTTP/3 (QUIC/UDP) check | `whyhttps https://api.example.com --http3 --json` |
+| STARTTLS (Postgres, SMTP, IMAP) | `whyhttps postgres://db.example.com:5432 --json` |
+| Save snapshot / compare envs | `whyhttps https://api.example.com -o ci.json && whyhttps laptop.json --compare ci.json --json` |
 | Certificate revocation check | `whyhttps https://api.example.com --ocsp --json` |
 | Explicit HTTP or SOCKS5 proxy | `whyhttps https://api.example.com --proxy socks5h://127.0.0.1:1080 --json` |
 | Batch check from file or stdin | `whyhttps --input targets.txt --concurrency 5 --json` |

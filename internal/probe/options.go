@@ -39,6 +39,8 @@ type Options struct {
 	ProxyURL        string
 	NoProxy         bool
 	CheckOCSP       bool
+	CheckHTTP3      bool
+	StartTLS        string
 
 	// Injectable dependencies for offline testing.
 	LookupEnv     func(string) string

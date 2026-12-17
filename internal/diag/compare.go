@@ -18,8 +18,11 @@ func Compare(primary, secondary *Report) *CompareReport {
 		diffItem("Leaf Subject", leafSubject(primary), leafSubject(secondary)),
 		diffItem("Chain Issues", chainIssues(primary), chainIssues(secondary)),
 		diffItem("HTTP Status", httpStatus(primary), httpStatus(secondary)),
-		diffItem("Total Timing", totalTiming(primary), totalTiming(secondary)),
 	}
+	if (primary != nil && primary.Stages.HTTP3 != nil) || (secondary != nil && secondary.Stages.HTTP3 != nil) {
+		items = append(items, diffItem("HTTP/3", http3Status(primary), http3Status(secondary)))
+	}
+	items = append(items, diffItem("Total Timing", totalTiming(primary), totalTiming(secondary)))
 
 	exit := ExitOK
 	if primary != nil && primary.ExitCode > exit {
@@ -108,12 +111,19 @@ func tlsProto(r *Report) string {
 		return "skipped"
 	}
 	if t.Version == "" {
+		if t.StartTLSProtocol != "" {
+			return "STARTTLS " + t.StartTLSProtocol + " fail: " + t.ErrorKind
+		}
 		return "fail: " + t.ErrorKind
 	}
+	proto := t.Version
 	if t.ALPN != "" {
-		return t.Version + " / " + t.ALPN
+		proto += " / " + t.ALPN
 	}
-	return t.Version
+	if t.StartTLSProtocol != "" {
+		return "STARTTLS " + t.StartTLSProtocol + " / " + proto
+	}
+	return proto
 }
 
 func tlsVerified(r *Report) string {
@@ -171,6 +181,23 @@ func httpStatus(r *Report) string {
 		return fmt.Sprintf("%d (%s)", h.StatusCode, h.Protocol)
 	}
 	return "fail: " + h.ErrorKind
+}
+
+func http3Status(r *Report) string {
+	if r == nil || r.Stages.HTTP3 == nil {
+		return "-"
+	}
+	h3 := r.Stages.HTTP3
+	if h3.Skipped {
+		return "skipped"
+	}
+	if h3.StatusCode > 0 {
+		return fmt.Sprintf("%d (%s)", h3.StatusCode, h3.ALPN)
+	}
+	if h3.ErrorKind != "" {
+		return "fail: " + h3.ErrorKind
+	}
+	return h3.Status
 }
 
 func totalTiming(r *Report) string {

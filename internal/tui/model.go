@@ -428,6 +428,9 @@ func (m Model) renderTLSDetail() string {
 		fmt.Fprintf(&b, "Skipped: %s\n", t.SkipReason)
 		return b.String()
 	}
+	if t.StartTLSProtocol != "" {
+		fmt.Fprintf(&b, "STARTTLS: %s (%s)\n", t.StartTLSProtocol, t.StartTLSBanner)
+	}
 	fmt.Fprintf(&b, "Version: %s | Cipher: %s | ALPN: %s\n", t.Version, t.CipherSuite, t.ALPN)
 	fmt.Fprintf(&b, "SNI: %s | Verified: %v | OCSP Stapled: %v\n", t.ServerName, t.Verified, t.OCSPStapled)
 	if t.ClientCertRequested {
@@ -515,6 +518,22 @@ func (m Model) renderHTTPCORSDetail() string {
 		fmt.Fprintf(&b, "Access-Control-Allow-Credentials: %q\n", c.AllowCredentials)
 		if c.FailureReason != "" {
 			fmt.Fprintf(&b, "Failure [%s]: %s\n", c.FailureCode, c.FailureReason)
+		}
+	}
+	if h3 := m.primary.Stages.HTTP3; h3 != nil && h3.Enabled {
+		b.WriteString("\nHTTP/3 (QUIC/UDP)\n")
+		fmt.Fprintf(&b, "Status: %s (%.1f ms)\n", h3.Status, h3.DurationMs)
+		if h3.Skipped {
+			fmt.Fprintf(&b, "Skipped: %s\n", h3.SkipReason)
+		} else {
+			fmt.Fprintf(&b, "UDP Target: %s | QUIC Handshake: %.1f ms | Verified: %v | ALPN: %s\n",
+				h3.ConnectedIP, h3.QUICMs, h3.Verified, h3.ALPN)
+			if h3.StatusCode > 0 {
+				fmt.Fprintf(&b, "Response: %d (%s) | %s\n", h3.StatusCode, h3.Protocol, h3.TLSVersion)
+			}
+			if h3.Error != "" {
+				fmt.Fprintf(&b, "Error (%s): %s\n", h3.ErrorKind, h3.Error)
+			}
 		}
 	}
 	return b.String()

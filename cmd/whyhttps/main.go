@@ -50,6 +50,9 @@ type cliFlags struct {
 	proxyURL        string
 	noProxy         bool
 	checkOCSP       bool
+	checkHTTP3      bool
+	startTLS        string
+	outputFile      string
 	inputFile       string
 	concurrency     int
 	noColor         bool
@@ -78,15 +81,19 @@ func execute(args []string) int {
 	rootCmd := &cobra.Command{
 		Use:   "whyhttps <url-or-host[:port]>",
 		Short: "Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or misbehaving",
-		Long: `whyhttps diagnoses HTTPS and HTTP endpoints in a single pass across local
-overrides, DNS/Happy-Eyeballs IPv4 vs IPv6, TCP/proxy tunneling, TLS and X.509
-chain presentation, optional OCSP revocation, HTTP redirects, and CORS preflight rules.
+		Long: `whyhttps diagnoses HTTPS, HTTP, HTTP/3, and STARTTLS endpoints in a single pass
+across local overrides, DNS/Happy-Eyeballs IPv4 vs IPv6, TCP/proxy tunneling,
+TLS and X.509 chain presentation, optional OCSP/CRL revocation, HTTP redirects,
+and CORS preflight rules.
 
 Examples:
   whyhttps https://api.example.com
   whyhttps api.example.com:8443 --short
-  whyhttps https://api.example.com --json
-  whyhttps https://api.example.com --md
+  whyhttps https://api.example.com --json -o report.json
+  whyhttps https://api.example.com --http3 --md
+  whyhttps postgres://db.example.com:5432
+  whyhttps smtp://mail.example.com:587
+  whyhttps laptop.json --compare ci.json
   whyhttps https://api.example.com --ocsp --proxy socks5h://127.0.0.1:1080
   whyhttps https://api.example.com --origin https://app.example.com --cors-method POST
   whyhttps https://api.example.com --tui --compare https://staging.example.com
@@ -172,7 +179,10 @@ Exit Codes:
 	pf.BoolVarP(&f.ipv6Only, "ipv6", "6", false, "Resolve and probe IPv6 only")
 	pf.StringVar(&f.proxyURL, "proxy", "", "Use explicit proxy URL (http://, https://, socks5://, socks5h://)")
 	pf.BoolVar(&f.noProxy, "no-proxy", false, "Ignore HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables")
-	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder for revocation status")
+	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder or CRL for revocation status")
+	pf.BoolVar(&f.checkHTTP3, "http3", false, "Probe HTTP/3 (QUIC/UDP) reachability and ALPN")
+	pf.StringVar(&f.startTLS, "starttls", "", "Negotiate STARTTLS before TLS (auto, smtp, imap, postgres)")
+	pf.StringVarP(&f.outputFile, "output", "o", "", "Save JSON diagnostic report to file (0600 permissions)")
 	pf.StringVar(&f.inputFile, "input", "", "Read target URLs/hosts from file or '-' for stdin")
 	pf.IntVar(&f.concurrency, "concurrency", 5, "Max concurrent targets in batch mode")
 	pf.BoolVar(&f.noColor, "no-color", false, "Disable ANSI color output")
@@ -226,6 +236,8 @@ func toProbeOptions(f cliFlags) probe.Options {
 		ProxyURL:        f.proxyURL,
 		NoProxy:         f.noProxy,
 		CheckOCSP:       f.checkOCSP,
+		CheckHTTP3:      f.checkHTTP3,
+		StartTLS:        f.startTLS,
 	}
 }
 
@@ -243,6 +255,12 @@ func runBatch(targets []string, f cliFlags) error {
 	opts := toProbeOptions(f)
 	noColor := ui.ShouldDisableColor(f.noColor, os.Stdout)
 	batch := probe.RunBatch(context.Background(), targets, opts, f.concurrency)
+
+	if f.outputFile != "" {
+		if err := diag.SaveJSON(f.outputFile, batch.Results); err != nil {
+			return exitError{code: diag.ExitUsage, err: err}
+		}
+	}
 
 	switch {
 	case f.jsonOut:
@@ -280,7 +298,40 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 				err:  errors.New("interactive TUI requires a terminal (TTY) on stdin and stdout"),
 			}
 		}
-		model := tui.NewModel(rawTarget, f.compareURL, opts, probe.Run, nil, nil, noColor)
+		initPrimary, initSnap1, err := diag.LoadSnapshot(rawTarget)
+		if err != nil {
+			return exitError{code: diag.ExitUsage, err: err}
+		}
+		var initSecondary *diag.Report
+		var initSnap2 bool
+		if f.compareURL != "" {
+			initSecondary, initSnap2, err = diag.LoadSnapshot(f.compareURL)
+			if err != nil {
+				return exitError{code: diag.ExitUsage, err: err}
+			}
+		}
+		tuiProbe := func(pCtx context.Context, targetStr string, pOpts probe.Options) *diag.Report {
+			rep, rErr := resolveReport(pCtx, targetStr, pOpts)
+			if rErr != nil {
+				return &diag.Report{
+					SchemaVersion: diag.SchemaVersion,
+					Target:        diag.TargetSummary{Raw: targetStr},
+					Verdict:       diag.VerdictFail,
+					ExitCode:      diag.ExitUsage,
+					RootCauseCode: "invalid_snapshot",
+					RootCause:     rErr.Error(),
+					Warnings:      []diag.Warning{},
+				}
+			}
+			return rep
+		}
+		if !initSnap1 {
+			initPrimary = nil
+		}
+		if !initSnap2 {
+			initSecondary = nil
+		}
+		model := tui.NewModel(rawTarget, f.compareURL, opts, tuiProbe, initPrimary, initSecondary, noColor)
 		p := tea.NewProgram(model)
 		if _, err := p.Run(); err != nil {
 			return exitError{code: diag.ExitUsage, err: err}
@@ -291,20 +342,34 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 	ctx := context.Background()
 
 	if f.compareURL != "" {
-		var primary, secondary *diag.Report
-		var wg sync.WaitGroup
+		var (
+			primary, secondary *diag.Report
+			err1, err2         error
+			wg                 sync.WaitGroup
+		)
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			primary = probe.Run(ctx, rawTarget, opts)
+			primary, err1 = resolveReport(ctx, rawTarget, opts)
 		}()
 		go func() {
 			defer wg.Done()
-			secondary = probe.Run(ctx, f.compareURL, opts)
+			secondary, err2 = resolveReport(ctx, f.compareURL, opts)
 		}()
 		wg.Wait()
+		if err1 != nil {
+			return exitError{code: diag.ExitUsage, err: err1}
+		}
+		if err2 != nil {
+			return exitError{code: diag.ExitUsage, err: err2}
+		}
 
 		cmp := diag.Compare(primary, secondary)
+		if f.outputFile != "" {
+			if err := diag.SaveJSON(f.outputFile, cmp); err != nil {
+				return exitError{code: diag.ExitUsage, err: err}
+			}
+		}
 		switch {
 		case f.jsonOut:
 			data, err := render.RenderCompareJSON(cmp)
@@ -323,7 +388,15 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 		return nil
 	}
 
-	rep := probe.Run(ctx, rawTarget, opts)
+	rep, err := resolveReport(ctx, rawTarget, opts)
+	if err != nil {
+		return exitError{code: diag.ExitUsage, err: err}
+	}
+	if f.outputFile != "" {
+		if err := diag.SaveJSON(f.outputFile, rep); err != nil {
+			return exitError{code: diag.ExitUsage, err: err}
+		}
+	}
 	switch {
 	case f.jsonOut:
 		data, err := render.RenderJSON(rep)
@@ -377,7 +450,29 @@ func validateFlags(f cliFlags) error {
 	if f.concurrency < 1 {
 		return errors.New("--concurrency must be at least 1")
 	}
+	if f.outputFile != "" && f.tuiMode {
+		return errors.New("-o/--output cannot be combined with --tui")
+	}
+	normStartTLS := strings.ToLower(strings.TrimSpace(f.startTLS))
+	switch normStartTLS {
+	case "", "auto", "smtp", "imap", "postgres", "postgresql":
+	default:
+		return fmt.Errorf("unsupported --starttls protocol %q (expected auto, smtp, imap, or postgres)", f.startTLS)
+	}
+	if f.checkHTTP3 && normStartTLS != "" && normStartTLS != "auto" {
+		return errors.New("--http3 cannot be combined with --starttls")
+	}
 	return nil
+}
+
+func resolveReport(ctx context.Context, rawTarget string, opts probe.Options) (*diag.Report, error) {
+	if snap, isSnap, err := diag.LoadSnapshot(rawTarget); isSnap {
+		if err != nil {
+			return nil, err
+		}
+		return snap, nil
+	}
+	return probe.Run(ctx, rawTarget, opts), nil
 }
 
 func collectTargets(posArgs []string, inputFile string) ([]string, error) {

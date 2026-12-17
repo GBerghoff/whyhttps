@@ -53,6 +53,9 @@ func RenderCLI(r *diag.Report, noColor bool) string {
 	if r.Stages.HTTP != nil {
 		renderHTTPStage(&b, r.Stages.HTTP, th)
 	}
+	if r.Stages.HTTP3 != nil && r.Stages.HTTP3.Enabled {
+		renderHTTP3Stage(&b, r.Stages.HTTP3, th)
+	}
 	if r.Stages.CORS != nil && r.Stages.CORS.Enabled {
 		renderCORSStage(&b, r.Stages.CORS, th)
 	}
@@ -120,7 +123,7 @@ func RenderCompare(cmp *diag.CompareReport, noColor bool) string {
 func renderTimings(b *strings.Builder, t diag.TimingsMs, th ui.Theme) {
 	maxMs := t.Total
 	if maxMs <= 0 {
-		maxMs = max(t.DNS, max(t.TCP, max(t.TLS, max(t.TTFB, t.Transfer))))
+		maxMs = max(t.DNS, max(t.TCP, max(t.TLS, max(t.TTFB, max(t.Transfer, t.HTTP3)))))
 	}
 	if maxMs <= 0 {
 		maxMs = 1
@@ -135,8 +138,17 @@ func renderTimings(b *strings.Builder, t diag.TimingsMs, th ui.Theme) {
 		{"tls", t.TLS},
 		{"ttfb", t.TTFB},
 		{"transfer", t.Transfer},
-		{"total", t.Total},
 	}
+	if t.HTTP3 > 0 {
+		rows = append(rows, struct {
+			label string
+			val   float64
+		}{"http3", t.HTTP3})
+	}
+	rows = append(rows, struct {
+		label string
+		val   float64
+	}{"total", t.Total})
 
 	const barWidth = 24
 	for _, row := range rows {
@@ -241,6 +253,13 @@ func renderTLSStage(b *strings.Builder, tls *diag.TLSStage, th ui.Theme) {
 		fmt.Fprintf(b, "      skipped: %s\n", tls.SkipReason)
 		return
 	}
+	if tls.StartTLSProtocol != "" {
+		banner := ""
+		if tls.StartTLSBanner != "" {
+			banner = " | " + tls.StartTLSBanner
+		}
+		fmt.Fprintf(b, "      starttls: %s%s\n", tls.StartTLSProtocol, banner)
+	}
 	if tls.Version != "" {
 		alpn := tls.ALPN
 		if alpn == "" {
@@ -329,6 +348,24 @@ func renderHTTPStage(b *strings.Builder, h *diag.HTTPStage, th ui.Theme) {
 	}
 	if h.Error != "" {
 		fmt.Fprintf(b, "      error: %s\n", h.Error)
+	}
+}
+
+func renderHTTP3Stage(b *strings.Builder, h3 *diag.HTTP3Stage, th ui.Theme) {
+	mark := statusMark(h3.Status, th)
+	fmt.Fprintf(b, "  %s http3 (%.1f ms)\n", mark, h3.DurationMs)
+	if h3.Skipped {
+		fmt.Fprintf(b, "      skipped: %s\n", h3.SkipReason)
+		return
+	}
+	if h3.ConnectedIP != "" {
+		fmt.Fprintf(b, "      quic udp target: %s | quic handshake: %.1f ms | verified=%v\n", h3.ConnectedIP, h3.QUICMs, h3.Verified)
+	}
+	if h3.StatusCode > 0 {
+		fmt.Fprintf(b, "      response: %s (%s) | alpn=%s | %s\n", h3.HTTPStatus, h3.Protocol, h3.ALPN, h3.TLSVersion)
+	}
+	if h3.Error != "" {
+		fmt.Fprintf(b, "      error: %s\n", h3.Error)
 	}
 }
 

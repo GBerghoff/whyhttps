@@ -53,6 +53,7 @@ type TargetSummary struct {
 	Raw           string `json:"raw"`
 	URL           string `json:"url"`
 	Scheme        string `json:"scheme"`
+	StartTLS      string `json:"starttls,omitempty"`
 	Host          string `json:"host"`
 	Port          string `json:"port"`
 	SNI           string `json:"sni,omitempty"`
@@ -67,6 +68,7 @@ type TimingsMs struct {
 	TLS      float64 `json:"tls"`
 	TTFB     float64 `json:"ttfb"`
 	Transfer float64 `json:"transfer"`
+	HTTP3    float64 `json:"http3,omitempty"`
 	Total    float64 `json:"total"`
 }
 
@@ -79,12 +81,13 @@ type Warning struct {
 
 // Stages groups the outputs of each diagnostic pipeline step.
 type Stages struct {
-	Env  *EnvStage  `json:"env,omitempty"`
-	DNS  *DNSStage  `json:"dns,omitempty"`
-	TCP  *TCPStage  `json:"tcp,omitempty"`
-	TLS  *TLSStage  `json:"tls,omitempty"`
-	HTTP *HTTPStage `json:"http,omitempty"`
-	CORS *CORSStage `json:"cors,omitempty"`
+	Env   *EnvStage   `json:"env,omitempty"`
+	DNS   *DNSStage   `json:"dns,omitempty"`
+	TCP   *TCPStage   `json:"tcp,omitempty"`
+	TLS   *TLSStage   `json:"tls,omitempty"`
+	HTTP  *HTTPStage  `json:"http,omitempty"`
+	HTTP3 *HTTP3Stage `json:"http3,omitempty"`
+	CORS  *CORSStage  `json:"cors,omitempty"`
 }
 
 // EnvStage reports local overrides from hosts files, proxies, and TLS env vars.
@@ -162,6 +165,8 @@ type TLSStage struct {
 	DurationMs          float64             `json:"duration_ms"`
 	Skipped             bool                `json:"skipped,omitempty"`
 	SkipReason          string              `json:"skip_reason,omitempty"`
+	StartTLSProtocol    string              `json:"starttls_protocol,omitempty"`
+	StartTLSBanner      string              `json:"starttls_banner,omitempty"`
 	Version             string              `json:"version,omitempty"`
 	CipherSuite         string              `json:"cipher_suite,omitempty"`
 	ALPN                string              `json:"alpn,omitempty"`
@@ -267,6 +272,26 @@ type HTTPStage struct {
 	PlainHTTPOnHTTPSPort   bool              `json:"plain_http_on_https_port,omitempty"`
 	ErrorKind              string            `json:"error_kind,omitempty"`
 	Error                  string            `json:"error,omitempty"`
+}
+
+// HTTP3Stage reports opt-in QUIC/UDP HTTP/3 reachability and ALPN status.
+type HTTP3Stage struct {
+	Status      string  `json:"status"`
+	Enabled     bool    `json:"enabled"`
+	Skipped     bool    `json:"skipped,omitempty"`
+	SkipReason  string  `json:"skip_reason,omitempty"`
+	DurationMs  float64 `json:"duration_ms"`
+	QUICMs      float64 `json:"quic_ms,omitempty"`
+	ConnectedIP string  `json:"connected_ip,omitempty"`
+	ALPN        string  `json:"alpn,omitempty"`
+	TLSVersion  string  `json:"tls_version,omitempty"`
+	StatusCode  int     `json:"status_code,omitempty"`
+	HTTPStatus  string  `json:"http_status,omitempty"`
+	Protocol    string  `json:"protocol,omitempty"`
+	Verified    bool    `json:"verified"`
+	UDPBlocked  bool    `json:"udp_blocked,omitempty"`
+	ErrorKind   string  `json:"error_kind,omitempty"`
+	Error       string  `json:"error,omitempty"`
 }
 
 // CORSStage reports an OPTIONS preflight simulation result.

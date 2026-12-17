@@ -14,12 +14,14 @@ Target Parse -> Env/Hosts/Proxy -> DNS & Happy-Eyeballs TCP -> TLS & X.509 Chain
 
 ```
 whyhttps/
-|-- cmd/whyhttps/          # Cobra CLI entry point, demo command, flags, TTY guard, exit codes
+|-- action.yml             # Composite GitHub Action with Job Summary Markdown output
+|-- assets/                # Terminal demo tape, recorded GIF, and repo visuals
+|-- cmd/whyhttps/          # Cobra CLI entry point, demo command, snapshot flags, exit codes
 |-- internal/
-|   |-- target/            # URL, bare host, IPv4, and bracketed/bare IPv6 normalization
+|   |-- target/            # HTTP/HTTPS/STARTTLS URL, host, IPv4, and IPv6 normalization
 |   |-- redact/            # Credential redaction for URLs, proxy strings, and HTTP headers
-|   |-- diag/              # Report schema, batch aggregation, semantic exit codes, causal synthesis, comparison
-|   |-- probe/             # Stage probes: env/hosts/proxy, DNS/TCP/SOCKS5, TLS/chain/OCSP, HTTP, CORS, batch
+|   |-- diag/              # Report schema, JSON snapshots, batch/compare, semantic exit codes
+|   |-- probe/             # Stage probes: env, DNS/TCP/SOCKS5, STARTTLS, TLS/OCSP/CRL, HTTP, HTTP/3, CORS
 |   |-- demo/              # Ephemeral loopback ECDSA PKI + 9 live scenarios (incl. corp-mitm)
 |   |-- ui/                # Lipgloss v2 theme and NO_COLOR / non-TTY support
 |   |-- render/            # CLI waterfall, --short, --md, and --json serializers
@@ -43,9 +45,9 @@ To avoid both traps, `internal/probe` splits TLS inspection into two steps:
 
 Go's standard `http.ProxyFromEnvironment` caches environment variables via `sync.Once`. `internal/probe/proxy.go` implements a pure `ResolveProxy` evaluator over an injected lookup function so unit tests and callers changing environment variables get deterministic results without global state. Explicit `--proxy` overrides bypass `NO_PROXY` and support `http://`, `https://`, `socks5://`, and `socks5h://` (via `golang.org/x/net/proxy`).
 
-### Opt-in OCSP/CRL & Bounded Batch Concurrency
+### Opt-in OCSP/CRL, HTTP/3 & Snapshots
 
-When `--ocsp` is passed, `internal/probe/ocsp.go` inspects any stapled TLS OCSP response, queries the leaf certificate's `OCSPServer` URL via `golang.org/x/crypto/ocsp`, or falls back to HTTP CRL Distribution Points (`CRLDistributionPoints`, `x509.ParseRevocationList`) when `OCSPServer` is absent. `RunBatch` runs concurrent target probes through a bounded worker pool while preserving input order and reporting the highest exit code.
+When `--ocsp` is passed, `internal/probe/ocsp.go` inspects any stapled TLS OCSP response, queries the leaf certificate's `OCSPServer` URL via `golang.org/x/crypto/ocsp`, or falls back to HTTP CRL Distribution Points (`CRLDistributionPoints`, `x509.ParseRevocationList`) when `OCSPServer` is absent. `--http3` runs an independent QUIC TLS 1.3 (`h3`) request via `quic-go/http3` (`internal/probe/http3.go`) to expose UDP-blocked vs TCP-blocked asymmetry. `internal/probe/starttls.go` handles plaintext Postgres `SSLRequest`, SMTP `EHLO`/`STARTTLS`, and IMAP `STARTTLS` upgrades prior to TLS inspection. `internal/diag/snapshot.go` saves JSON reports with `0600` permissions (`-o/--output`) and loads saved snapshots transparently in `--compare`. `RunBatch` runs concurrent target probes through a bounded worker pool while preserving input order and reporting the highest exit code.
 
 ### Secret Redaction Boundaries
 

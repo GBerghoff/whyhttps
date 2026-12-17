@@ -38,6 +38,7 @@ func Synthesize(r *Report) {
 	collectTLSWarnings(r, warnDays)
 	collectHTTPWarnings(r)
 	collectCORSWarnings(r)
+	collectHTTP3Warnings(r)
 
 	// Evaluate primary failure in strict causal order: DNS -> TCP -> TLS -> HTTP -> CORS.
 	if r.Stages.DNS != nil && r.Stages.DNS.Status == StatusFail {
@@ -80,17 +81,31 @@ func Synthesize(r *Report) {
 func healthySummary(r *Report) string {
 	var parts []string
 	if r.Stages.TLS != nil && !r.Stages.TLS.Skipped && r.Stages.TLS.Version != "" {
+		if r.Stages.TLS.StartTLSProtocol != "" {
+			parts = append(parts, fmt.Sprintf("STARTTLS (%s)", r.Stages.TLS.StartTLSProtocol))
+		}
 		alpn := r.Stages.TLS.ALPN
-		if alpn == "" {
+		if alpn == "" && r.Stages.TLS.StartTLSProtocol == "" {
 			alpn = "http/1.1"
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s)", r.Stages.TLS.Version, alpn))
+		if alpn != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", r.Stages.TLS.Version, alpn))
+		} else {
+			parts = append(parts, r.Stages.TLS.Version)
+		}
 	}
 	if r.Stages.HTTP != nil && r.Stages.HTTP.StatusCode > 0 {
 		parts = append(parts, fmt.Sprintf("HTTP %d", r.Stages.HTTP.StatusCode))
 	}
 	if r.Stages.CORS != nil && r.Stages.CORS.Enabled && r.Stages.CORS.Passed {
 		parts = append(parts, "CORS preflight allowed")
+	}
+	if r.Stages.HTTP3 != nil && r.Stages.HTTP3.Enabled && !r.Stages.HTTP3.Skipped && r.Stages.HTTP3.Status == StatusOK {
+		alpn := r.Stages.HTTP3.ALPN
+		if alpn == "" {
+			alpn = "h3"
+		}
+		parts = append(parts, fmt.Sprintf("HTTP/3 (%s)", alpn))
 	}
 	if len(parts) == 0 {
 		return "Endpoint responded normally."
@@ -318,6 +333,35 @@ func collectCORSWarnings(r *Report) {
 	}
 }
 
+func collectHTTP3Warnings(r *Report) {
+	h3 := r.Stages.HTTP3
+	if h3 == nil || !h3.Enabled || h3.Skipped || h3.Status != StatusFail {
+		return
+	}
+	tcpFailed := r.Stages.TCP != nil && r.Stages.TCP.Status == StatusFail
+	advNote := ""
+	if r.Stages.HTTP != nil && r.Stages.HTTP.HTTP3Advertised {
+		advNote = " (server advertised Alt-Svc: h3)"
+	}
+	if h3.UDPBlocked {
+		msg := fmt.Sprintf("HTTP/3 over QUIC/UDP failed%s while TCP HTTPS worked; UDP port %s is blocked or unreachable (%s).", advNote, r.Target.Port, h3.Error)
+		if tcpFailed {
+			msg = fmt.Sprintf("HTTP/3 over QUIC/UDP also failed; UDP port %s is blocked or unreachable (%s).", r.Target.Port, h3.Error)
+		}
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "http3_udp_blocked",
+			Stage:   "http3",
+			Message: msg,
+		})
+		return
+	}
+	r.Warnings = append(r.Warnings, Warning{
+		Code:    "http3_unreachable",
+		Stage:   "http3",
+		Message: fmt.Sprintf("HTTP/3 probe failed%s: %s", advNote, h3.Error),
+	})
+}
+
 func applyDNSFailure(r *Report) {
 	d := r.Stages.DNS
 	r.Verdict = VerdictFail
@@ -393,6 +437,11 @@ func applyTCPFailure(r *Report) {
 		r.RootCause = fmt.Sprintf("TCP connection to %s:%s failed: %s", r.Target.Host, r.Target.Port, tcp.Error)
 		r.Remediation = "Verify network routing, port reachability, and proxy configuration."
 	}
+
+	if r.Stages.HTTP3 != nil && r.Stages.HTTP3.Enabled && r.Stages.HTTP3.Status == StatusOK {
+		r.RootCause += fmt.Sprintf(" Note: HTTP/3 over UDP/QUIC succeeded (HTTP %d), so UDP port %s is reachable while TCP is blocked.", r.Stages.HTTP3.StatusCode, r.Target.Port)
+		r.Remediation += " Check TCP firewall rules specifically since QUIC/UDP reached the endpoint."
+	}
 }
 
 func applyTLSFailure(r *Report) {
@@ -426,6 +475,27 @@ func applyTLSFailure(r *Report) {
 		}
 		r.RootCause = "Server requires mutual TLS (mTLS) client certificate authentication, and no matching client certificate was accepted." + caHint
 		r.Remediation = "Pass a valid client certificate and key using --cert <client.pem> --key <client.key> (or curl --cert/--key)."
+
+	case "starttls_not_supported":
+		proto := strings.ToUpper(firstNonEmptyDiag(tls.StartTLSProtocol, r.Target.StartTLS))
+		if proto == "" {
+			proto = "STARTTLS"
+		}
+		if proto == "POSTGRES" {
+			r.RootCause = fmt.Sprintf("PostgreSQL server on %s:%s refused TLS upgrade (ssl = off).", r.Target.Host, r.Target.Port)
+			r.Remediation = "Enable ssl = on with valid ssl_cert_file and ssl_key_file in postgresql.conf and reload PostgreSQL."
+		} else {
+			r.RootCause = fmt.Sprintf("%s server on %s:%s does not support or refused STARTTLS upgrade: %s", proto, r.Target.Host, r.Target.Port, tls.Error)
+			r.Remediation = fmt.Sprintf("Enable STARTTLS on the %s listener or configure a TLS certificate on the server.", proto)
+		}
+
+	case "starttls_failed":
+		proto := strings.ToUpper(firstNonEmptyDiag(tls.StartTLSProtocol, r.Target.StartTLS))
+		if proto == "" {
+			proto = "STARTTLS"
+		}
+		r.RootCause = fmt.Sprintf("%s STARTTLS negotiation on %s:%s failed: %s", proto, r.Target.Host, r.Target.Port, tls.Error)
+		r.Remediation = fmt.Sprintf("Verify port %s speaks plaintext %s before STARTTLS (not implicit TLS).", r.Target.Port, proto)
 
 	case "tls_not_https":
 		r.RootCause = fmt.Sprintf("Port %s spoke plain HTTP (or non-TLS data) instead of completing a TLS handshake.", r.Target.Port)
@@ -594,6 +664,10 @@ func warnRemediation(code string, r *Report) string {
 		return "If CLI tools, Node, Python, Docker, or WSL fail on this host, configure NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, SSL_CERT_FILE, or --cacert with your corporate proxy CA PEM."
 	case "tls_pq_intolerance":
 		return "Update the server or firewall/TLS middlebox to support ML-KEM (X25519MLKEM768) ClientHello extensions."
+	case "http3_udp_blocked":
+		return fmt.Sprintf("Allow UDP port %s in firewalls, VPNs, or NAT rules for HTTP/3, or ignore if falling back to TCP HTTPS is expected.", r.Target.Port)
+	case "http3_unreachable":
+		return "Verify the endpoint supports QUIC/HTTP/3 (ALPN h3) on UDP and presents a valid TLS certificate chain."
 	default:
 		return "Review the warnings listed above."
 	}
@@ -670,6 +744,15 @@ func sortedMapKeys(m map[string]string) []string {
 		}
 	}
 	return keys
+}
+
+func firstNonEmptyDiag(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // RawURLPath returns the target path portion or "/" for remediation text.

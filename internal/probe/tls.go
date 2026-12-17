@@ -83,18 +83,19 @@ func (s *tlsProbeSession) Close() {
 // runs structural chain presentation analysis, and performs strict X.509 verification.
 func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *ProxyDecision, opts Options) (*diag.TLSStage, *tlsProbeSession) {
 	opts = opts.withDefaults()
-	if t.Scheme != "https" {
+	if !t.UsesTLS() {
 		return &diag.TLSStage{
 			Status:     diag.StatusSkip,
 			Skipped:    true,
-			SkipReason: "HTTP target does not use TLS",
+			SkipReason: "target does not use TLS",
 		}, nil
 	}
 
 	start := time.Now()
 	stage := &diag.TLSStage{
-		Status:     diag.StatusOK,
-		ServerName: t.SNI,
+		Status:           diag.StatusOK,
+		ServerName:       t.SNI,
+		StartTLSProtocol: t.StartTLS,
 	}
 
 	var clientCert tls.Certificate
@@ -129,11 +130,15 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 	}
 
 	session := &tlsProbeSession{}
+	nextProtos := []string{"h2", "http/1.1"}
+	if t.StartTLS != "" {
+		nextProtos = nil
+	}
 	session.config = &tls.Config{
 		ServerName:         t.SNI,
 		InsecureSkipVerify: true, //nolint:gosec // Diagnostic probe must inspect untrusted/expired/broken cert chains.
 		MinVersion:         tls.VersionTLS10,
-		NextProtos:         []string{"h2", "http/1.1"},
+		NextProtos:         nextProtos,
 		GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			session.mu.Lock()
 			defer session.mu.Unlock()
@@ -166,6 +171,22 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 		_ = rawConn.SetDeadline(deadline)
 	}
 
+	if t.StartTLS != "" {
+		upgraded, banner, stKind, stErr := negotiateStartTLS(dialCtx, rawConn, t.StartTLS)
+		if banner != "" {
+			stage.StartTLSBanner = banner
+		}
+		if stErr != nil {
+			_ = rawConn.Close()
+			stage.Status = diag.StatusFail
+			stage.ErrorKind = stKind
+			stage.Error = stErr.Error()
+			stage.DurationMs = elapsedMs(start)
+			return stage, nil
+		}
+		rawConn = upgraded
+	}
+
 	tlsConn := tls.Client(rawConn, session.config)
 	handshakeStart := time.Now()
 	handshakeErr := tlsConn.HandshakeContext(dialCtx)
@@ -181,6 +202,14 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 		_ = rawConn.Close()
 		retryCtx, retryCancel := context.WithTimeout(ctx, opts.Timeout)
 		retryConn, retryDialErr := dialRawForTarget(retryCtx, tcpTarget, t.HostPort, opts.DialContext)
+		if retryDialErr == nil && t.StartTLS != "" {
+			var stErr error
+			retryConn, _, _, stErr = negotiateStartTLS(retryCtx, retryConn, t.StartTLS)
+			if stErr != nil {
+				_ = retryConn.Close()
+				retryDialErr = stErr
+			}
+		}
 		if retryDialErr == nil {
 			if deadline, ok := retryCtx.Deadline(); ok {
 				_ = retryConn.SetDeadline(deadline)

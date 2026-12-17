@@ -25,16 +25,17 @@ func newDemoCmd(f *cliFlags) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "demo [scenario]",
-		Short: "Run a self-contained offline diagnostic lab across 8 real loopback scenarios",
-		Long: `Starts an ephemeral in-memory PKI and 8 loopback HTTPS endpoints covering
+		Short: "Run a self-contained offline diagnostic lab across 9 real loopback scenarios",
+		Long: `Starts an ephemeral in-memory PKI and 9 loopback HTTPS endpoints covering
 healthy TLS 1.3 + HTTP/2, missing intermediate (with working AIA URL), expired cert,
-wrong SAN, mTLS, redirect loop, broken CORS preflight, and OCSP revocation.
+wrong SAN, mTLS, redirect loop, broken CORS preflight, OCSP revocation, and
+corporate TLS MITM interception.
 
 Modes:
   whyhttps demo                 Run all scenarios plus a compare and print verdicts
   whyhttps demo <scenario>      Inspect one scenario in detail
   whyhttps demo --tui [name]    Open the interactive TUI (use '[' and ']' to cycle scenarios)
-  whyhttps demo --serve         Keep all 8 endpoints running until Ctrl+C`,
+  whyhttps demo --serve         Keep all 9 endpoints running until Ctrl+C`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, posArgs []string) error {
 			return runDemo(posArgs, *f, serveMode)

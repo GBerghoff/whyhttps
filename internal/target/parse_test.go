@@ -181,3 +181,136 @@ func TestParseRedactsURLCredentials(t *testing.T) {
 		t.Fatalf("RedactedURL missing placeholder: %q", got.RedactedURL)
 	}
 }
+
+func TestParseWithStartTLS(t *testing.T) {
+	tests := []struct {
+		name         string
+		raw          string
+		startTLS     string
+		wantScheme   string
+		wantStartTLS string
+		wantPort     string
+		wantSNI      string
+		wantUsesTLS  bool
+		wantIsHTTP   bool
+		wantErr      bool
+	}{
+		{
+			name:         "smtp scheme default port",
+			raw:          "smtp://mail.example.com",
+			wantScheme:   "smtp",
+			wantStartTLS: "smtp",
+			wantPort:     "587",
+			wantSNI:      "mail.example.com",
+			wantUsesTLS:  true,
+		},
+		{
+			name:         "imap scheme default port",
+			raw:          "imap://imap.example.com",
+			wantScheme:   "imap",
+			wantStartTLS: "imap",
+			wantPort:     "143",
+			wantSNI:      "imap.example.com",
+			wantUsesTLS:  true,
+		},
+		{
+			name:         "postgres scheme default port",
+			raw:          "postgres://db.example.com",
+			wantScheme:   "postgres",
+			wantStartTLS: "postgres",
+			wantPort:     "5432",
+			wantSNI:      "db.example.com",
+			wantUsesTLS:  true,
+		},
+		{
+			name:         "postgresql alias normalized",
+			raw:          "postgresql://user:secret@db.example.com:6432/app",
+			wantScheme:   "postgres",
+			wantStartTLS: "postgres",
+			wantPort:     "6432",
+			wantSNI:      "db.example.com",
+			wantUsesTLS:  true,
+		},
+		{
+			name:         "bare host with explicit starttls sets scheme and default port",
+			raw:          "db.internal",
+			startTLS:     "postgresql",
+			wantScheme:   "postgres",
+			wantStartTLS: "postgres",
+			wantPort:     "5432",
+			wantSNI:      "db.internal",
+			wantUsesTLS:  true,
+		},
+		{
+			name:         "bare host port with auto infers starttls",
+			raw:          "127.0.0.1:5432",
+			startTLS:     "auto",
+			wantScheme:   "postgres",
+			wantStartTLS: "postgres",
+			wantPort:     "5432",
+			wantUsesTLS:  true,
+		},
+		{
+			name:         "auto leaves standard https port alone",
+			raw:          "api.example.com:443",
+			startTLS:     "auto",
+			wantScheme:   "https",
+			wantStartTLS: "",
+			wantPort:     "443",
+			wantSNI:      "api.example.com",
+			wantUsesTLS:  true,
+			wantIsHTTP:   true,
+		},
+		{
+			name:     "unsupported starttls protocol",
+			raw:      "example.com:587",
+			startTLS: "ldap",
+			wantErr:  true,
+		},
+		{
+			name:     "conflicting scheme and starttls",
+			raw:      "smtp://mail.example.com:587",
+			startTLS: "imap",
+			wantErr:  true,
+		},
+		{
+			name:     "explicit https conflicts with explicit starttls",
+			raw:      "https://mail.example.com:587",
+			startTLS: "smtp",
+			wantErr:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseWithStartTLS(tc.raw, "", tc.startTLS)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ParseWithStartTLS(%q, %q) expected error", tc.raw, tc.startTLS)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseWithStartTLS(%q, %q) error: %v", tc.raw, tc.startTLS, err)
+			}
+			if got.Scheme != tc.wantScheme {
+				t.Errorf("Scheme = %q, want %q", got.Scheme, tc.wantScheme)
+			}
+			if got.StartTLS != tc.wantStartTLS {
+				t.Errorf("StartTLS = %q, want %q", got.StartTLS, tc.wantStartTLS)
+			}
+			if got.Port != tc.wantPort {
+				t.Errorf("Port = %q, want %q", got.Port, tc.wantPort)
+			}
+			if got.SNI != tc.wantSNI {
+				t.Errorf("SNI = %q, want %q", got.SNI, tc.wantSNI)
+			}
+			if got.UsesTLS() != tc.wantUsesTLS {
+				t.Errorf("UsesTLS() = %v, want %v", got.UsesTLS(), tc.wantUsesTLS)
+			}
+			if got.IsHTTP() != tc.wantIsHTTP {
+				t.Errorf("IsHTTP() = %v, want %v", got.IsHTTP(), tc.wantIsHTTP)
+			}
+		})
+	}
+}
