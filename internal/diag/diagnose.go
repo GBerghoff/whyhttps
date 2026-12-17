@@ -104,7 +104,12 @@ func healthySummary(r *Report) string {
 		}
 	}
 	if r.Stages.HTTP != nil && r.Stages.HTTP.StatusCode > 0 {
-		parts = append(parts, fmt.Sprintf("HTTP %d", r.Stages.HTTP.StatusCode))
+		h := r.Stages.HTTP
+		if len(h.Hops) == 0 && h.StatusCode >= 300 && h.StatusCode < 400 && h.Headers["Location"] != "" {
+			parts = append(parts, fmt.Sprintf("HTTP %d (-> %s)", h.StatusCode, h.Headers["Location"]))
+		} else {
+			parts = append(parts, fmt.Sprintf("HTTP %d", h.StatusCode))
+		}
 	}
 	if r.Stages.CORS != nil && r.Stages.CORS.Enabled && r.Stages.CORS.Passed {
 		parts = append(parts, "CORS preflight allowed")
@@ -400,8 +405,8 @@ func applyDNSFailure(r *Report) {
 		r.RootCause = fmt.Sprintf("DNS lookup for %s timed out waiting for a nameserver response.", host)
 		r.Remediation = "Check local DNS resolver reachability, VPN tunnel state, or increase --timeout."
 	case "dns_no_records":
-		r.RootCause = fmt.Sprintf("DNS found no usable A/AAAA records for %s.", host)
-		r.Remediation = "Check whether the requested IP family (-4/-6) exists in DNS, or verify A/AAAA records."
+		r.RootCause = fmt.Sprintf("DNS found no usable A/AAAA records for %s (or the local host lacks IPv6/IPv4 connectivity for the requested family).", host)
+		r.Remediation = "Check whether the requested IP family (-4/-6) exists in DNS and is enabled on this machine."
 	default:
 		r.RootCause = fmt.Sprintf("DNS lookup for %s failed: %s", host, d.Error)
 		r.Remediation = fmt.Sprintf("Inspect local resolver settings and test with: dig %s", host)
@@ -585,6 +590,14 @@ func applyTLSFailure(r *Report) {
 		envHint := extraCAHint(r.Stages.Env)
 		r.RootCause = "Certificate chain ends at a root CA that is not trusted by this system's trust store." + envHint
 		r.Remediation = "Install the root CA in the OS trust store, set SSL_CERT_FILE, or pass --cacert <root.pem>."
+
+	case "ca_load_failed":
+		r.RootCause = fmt.Sprintf("Failed to load custom CA bundle: %s", tls.Error)
+		r.Remediation = "Verify the --cacert path exists and contains valid PEM CERTIFICATE blocks."
+
+	case "client_cert_load_failed":
+		r.RootCause = fmt.Sprintf("Failed to load mTLS client certificate or key: %s", tls.Error)
+		r.Remediation = "Verify --cert and --key point to readable, matching PEM certificate and unencrypted private key files."
 
 	default:
 		r.RootCause = fmt.Sprintf("TLS handshake failed: %s", tls.Error)

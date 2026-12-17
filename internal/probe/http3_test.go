@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,14 +19,15 @@ import (
 
 func bindUDPAndTCPOnSamePort(t *testing.T) (net.PacketConn, net.Listener, string) {
 	t.Helper()
-	// Bind TCP :0 first so the OS skips any Windows/Hyper-V excluded TCP port ranges,
-	// then bind UDP on the same port.
-	for i := 0; i < 32; i++ {
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	// Sample random ports in 18000..47999 so sequential OS ephemeral allocation never
+	// gets trapped inside a contiguous 100-port Windows Hyper-V/WinNAT excluded range.
+	base := os.Getpid() * 31
+	for i := 0; i < 128; i++ {
+		port := fmt.Sprintf("%d", 20000+((base+i*499)%28000))
+		ln, err := net.Listen("tcp4", "127.0.0.1:"+port)
 		if err != nil {
-			t.Fatalf("Listen tcp4: %v", err)
+			continue
 		}
-		_, port, _ := net.SplitHostPort(ln.Addr().String())
 		pc, udpErr := net.ListenPacket("udp4", "127.0.0.1:"+port)
 		if udpErr == nil {
 			return pc, ln, port

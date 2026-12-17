@@ -168,6 +168,17 @@ func runDNS(ctx context.Context, t *target.Target, opts Options) *diag.DNSStage 
 		stage.Status = diag.StatusFail
 		firstErr := firstNonNilErr(v4Err, v6Err)
 		stage.ErrorKind, stage.Error = classifyDNSError(firstErr)
+		if stage.ErrorKind == "dns_nxdomain" && (opts.IPv4Only || opts.IPv6Only) {
+			otherNet := "ip4"
+			if opts.IPv4Only {
+				otherNet = "ip6"
+			}
+			if cname != "" {
+				stage.ErrorKind = "dns_no_records"
+			} else if otherIPs, oErr := opts.Resolver.LookupIP(lookupCtx, otherNet, t.Host); oErr == nil && len(otherIPs) > 0 {
+				stage.ErrorKind = "dns_no_records"
+			}
+		}
 		return stage
 	}
 
@@ -644,6 +655,12 @@ func containsHeaderControlChars(s string) bool {
 func classifyDNSError(err error) (string, string) {
 	if err == nil {
 		return "dns_no_records", "no DNS records returned"
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "no data of the requested type") ||
+		strings.Contains(lower, "no address associated") ||
+		strings.Contains(lower, "nodata") {
+		return "dns_no_records", err.Error()
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {

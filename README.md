@@ -108,7 +108,7 @@ Run `whyhttps --help` for all flags (`--proxy`, `--resolve`, `--sni`, `-4`/`-6`,
 ## GitHub Actions
 
 ```yaml
-- uses: GBerghoff/whyhttps@v0.1.1
+- uses: GBerghoff/whyhttps@v0.1.2
   with:
     targets: |
       https://api.example.com
