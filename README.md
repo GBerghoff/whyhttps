@@ -1,3 +1,5 @@
+<img src="assets/logo.png" alt="whyhttps" width="108" />
+
 # whyhttps
 
 Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while failing in `curl`, Go, or Node.
