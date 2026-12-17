@@ -5,13 +5,12 @@
 ## Layout
 
 ```
-cmd/whyhttps/       CLI flags, batch runner, demo subcommand, exit codes
+cmd/whyhttps/       CLI flags, batch runner, exit codes
 internal/
   target/           URL, host:port, IPv4/IPv6, and STARTTLS parsing
   redact/           Credential scrubbing for URLs, proxies, and headers
   diag/             Report types, failure classification, snapshot load/save, diffing
   probe/            Env, DNS/TCP/proxy, STARTTLS, TLS/OCSP/CRL, HTTP, HTTP/3, CORS
-  demo/             In-memory ECDSA PKI + 9 local loopback failure servers
   render/           Terminal, --short, --md, and --json formatters
   tui/              Bubble Tea v2 inspector
   ui/               Lipgloss v2 palette and NO_COLOR detection

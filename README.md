@@ -78,9 +78,8 @@ whyhttps https://api.example.com --origin https://app.example.com --cors-method 
 whyhttps https://prod.example.com --compare https://staging.example.com
 whyhttps laptop.json --compare ci.json
 
-# Batch mode and local test lab
+# Batch mode
 whyhttps --input targets.txt --concurrency 5 --short
-whyhttps demo                                   # 9 local loopback failure scenarios
 ```
 
 Run `whyhttps --help` for all flags (`--proxy`, `--resolve`, `--sni`, `-4`/`-6`, `-H`, etc.).
@@ -101,7 +100,7 @@ Run `whyhttps --help` for all flags (`--proxy`, `--resolve`, `--sni`, `-4`/`-6`,
 ## GitHub Actions
 
 ```yaml
-- uses: GBerghoff/whyhttps@v0.1.0
+- uses: GBerghoff/whyhttps@v0.1.1
   with:
     targets: |
       https://api.example.com

@@ -12,7 +12,7 @@ license: MIT
 
 Check `whyhttps --version` first. If not installed, ask before running `go install github.com/GBerghoff/whyhttps/cmd/whyhttps@latest`.
 
-Start with `--short` (~65 tokens) for a fast root-cause check; switch to `--json` only when you need full certificate chains, redirect hops, or response headers. Do not pass `--tui` or run `whyhttps tui`.
+Start with `--short` (~65 tokens) for a fast root-cause check; switch to `--json` only when you need full certificate chains, redirect hops, or response headers. Do not pass `--tui`.
 
 ## Common commands
 
@@ -23,7 +23,7 @@ Start with `--short` (~65 tokens) for a fast root-cause check; switch to `--json
 | HTTP/3 (QUIC/UDP) | `whyhttps https://api.example.com --http3 --json` |
 | STARTTLS (Postgres, SMTP, IMAP) | `whyhttps postgres://db.example.com:5432 --json` |
 | Revocation check (OCSP / CRL) | `whyhttps https://api.example.com --ocsp --json` |
-| CORS preflight | `whyhttps https://api.example.com --origin https://app.example.com --cors-method POST --cors-headers Authorization --cors-credentials --json` |
+| CORS preflight | `whyhttps https://api.example.com --origin https://app.example.com --cors-method POST --cors-headers Authorization --json` |
 | Custom root CA or mTLS | `whyhttps https://internal.corp --cacert root.pem --cert client.pem --key client.key --json` |
 | Explicit proxy / bypass env proxy | `whyhttps https://api.example.com --proxy socks5h://127.0.0.1:1080 --json` (or `--no-proxy`) |
 | Override DNS / SNI | `whyhttps https://api.example.com --resolve 10.0.1.5 --sni api.example.com --json` |

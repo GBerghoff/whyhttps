@@ -1,10 +1,10 @@
-name: "whyhttps"
-description: "Diagnose HTTPS, HTTP, HTTP/3, and STARTTLS endpoints and post a Markdown report to GitHub Actions Job Summary."
+name: "whyhttps Endpoint & TLS Check"
+description: "Check HTTPS, TLS/SSL certificates, DNS, HTTP/3, redirects, and CORS endpoints with a Markdown report in Job Summary."
 author: "GBerghoff"
 
 branding:
-  icon: "shield"
-  color: "purple"
+  icon: "lock"
+  color: "green"
 
 inputs:
   targets:
@@ -25,8 +25,14 @@ inputs:
 
 outputs:
   exit-code:
-    description: "Exit code returned by whyhttps"
+    description: "Exit code returned by whyhttps (0=ok, 1=warn, 2..7=failure stage)"
     value: ${{ steps.run.outputs.exit-code }}
+  verdict:
+    description: "Overall diagnostic verdict (ok, warn, or fail)"
+    value: ${{ steps.run.outputs.verdict }}
+  summary-file:
+    description: "Path to the generated Markdown report on the runner"
+    value: ${{ steps.run.outputs.summary-file }}
 
 runs:
   using: "composite"
@@ -169,7 +175,18 @@ runs:
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           cat "${OUT_FILE}" >> "${GITHUB_STEP_SUMMARY}"
         fi
-        echo "exit-code=${CODE}" >> "${GITHUB_OUTPUT}"
+        if [ "${CODE}" -eq 0 ]; then
+          VERDICT="ok"
+        elif [ "${CODE}" -eq 1 ]; then
+          VERDICT="warn"
+        else
+          VERDICT="fail"
+        fi
+        {
+          echo "exit-code=${CODE}"
+          echo "verdict=${VERDICT}"
+          echo "summary-file=${OUT_FILE}"
+        } >> "${GITHUB_OUTPUT}"
 
         if [ "${CODE}" -eq 0 ]; then
           exit 0

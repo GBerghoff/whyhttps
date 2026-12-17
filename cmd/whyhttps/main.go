@@ -26,38 +26,36 @@ import (
 var version = "dev"
 
 type cliFlags struct {
-	jsonOut         bool
-	shortOut        bool
-	mdOut           bool
-	tuiMode         bool
-	compareURL      string
-	timeout         time.Duration
-	method          string
-	headers         []string
-	origin          string
-	corsMethod      string
-	corsHeaders     []string
-	corsCredentials bool
-	maxRedirects    int
-	noRedirects     bool
-	caCertFile      string
-	clientCertFile  string
-	clientKeyFile   string
-	sni             string
-	resolveIP       string
-	warnDays        int
-	ipv4Only        bool
-	ipv6Only        bool
-	proxyURL        string
-	noProxy         bool
-	checkOCSP       bool
-	checkHTTP3      bool
-	startTLS        string
-	outputFile      string
-	inputFile       string
-	concurrency     int
-	noColor         bool
-	showVersion     bool
+	jsonOut        bool
+	shortOut       bool
+	mdOut          bool
+	tuiMode        bool
+	compareURL     string
+	timeout        time.Duration
+	method         string
+	headers        []string
+	origin         string
+	corsMethod     string
+	corsHeaders    []string
+	maxRedirects   int
+	noRedirects    bool
+	caCertFile     string
+	clientCertFile string
+	clientKeyFile  string
+	sni            string
+	resolveIP      string
+	warnDays       int
+	ipv4Only       bool
+	ipv6Only       bool
+	proxyURL       string
+	noProxy        bool
+	checkOCSP      bool
+	checkHTTP3     bool
+	outputFile     string
+	inputFile      string
+	concurrency    int
+	noColor        bool
+	showVersion    bool
 }
 
 type exitError struct {
@@ -98,7 +96,6 @@ Examples:
   whyhttps https://api.example.com --origin https://app.example.com --cors-method POST
   whyhttps https://api.example.com --tui --compare https://staging.example.com
   whyhttps --input targets.txt --concurrency 5 --md
-  whyhttps demo
 
 Exit Codes:
   0  OK (endpoint reachable and verified, no warnings)
@@ -138,25 +135,7 @@ Exit Codes:
 	}
 
 	rootCmd.CompletionOptions.HiddenDefaultCmd = true
-
-	tuiCmd := &cobra.Command{
-		Use:   "tui <url-or-host[:port]>",
-		Short: "Open the interactive TUI inspector for a target",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, posArgs []string) error {
-			f.tuiMode = true
-			return runDiagnostic(posArgs[0], f)
-		},
-	}
-
-	versionCmd := &cobra.Command{
-		Use:   "version",
-		Short: "Print version information",
-		Args:  cobra.NoArgs,
-		Run: func(_ *cobra.Command, _ []string) {
-			fmt.Printf("whyhttps %s\n", version)
-		},
-	}
+	rootCmd.SetHelpCommand(&cobra.Command{Hidden: true})
 
 	pf := rootCmd.PersistentFlags()
 	pf.SortFlags = false
@@ -173,7 +152,6 @@ Exit Codes:
 	pf.StringVar(&f.sni, "sni", "", "Override TLS Server Name Indication (SNI)")
 	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder or CRL for revocation status")
 	pf.BoolVar(&f.checkHTTP3, "http3", false, "Probe HTTP/3 (QUIC/UDP) reachability and ALPN")
-	pf.StringVar(&f.startTLS, "starttls", "", "Negotiate STARTTLS before TLS (auto, smtp, imap, postgres)")
 	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days")
 
 	pf.BoolVarP(&f.ipv4Only, "ipv4", "4", false, "Resolve and probe IPv4 only")
@@ -189,7 +167,6 @@ Exit Codes:
 	pf.StringVar(&f.origin, "origin", "", "Simulate CORS OPTIONS preflight from this Origin")
 	pf.StringVar(&f.corsMethod, "cors-method", "GET", "Access-Control-Request-Method for CORS preflight")
 	pf.StringArrayVar(&f.corsHeaders, "cors-headers", nil, "Access-Control-Request-Headers for CORS preflight")
-	pf.BoolVar(&f.corsCredentials, "cors-credentials", false, "Require Access-Control-Allow-Credentials: true")
 
 	pf.StringVar(&f.compareURL, "compare", "", "Second URL/host or snapshot file to compare side by side")
 	pf.StringVar(&f.inputFile, "input", "", "Read target URLs/hosts from file or '-' for stdin")
@@ -198,7 +175,6 @@ Exit Codes:
 
 	installGroupedRootUsage(rootCmd)
 
-	rootCmd.AddCommand(tuiCmd, newDemoCmd(&f), versionCmd)
 	rootCmd.SetArgs(args)
 
 	err := rootCmd.Execute()
@@ -226,28 +202,26 @@ Exit Codes:
 
 func toProbeOptions(f cliFlags) probe.Options {
 	return probe.Options{
-		Timeout:         f.timeout,
-		Method:          f.method,
-		Headers:         f.headers,
-		Origin:          f.origin,
-		CORSMethod:      f.corsMethod,
-		CORSHeaders:     f.corsHeaders,
-		CORSCredentials: f.corsCredentials,
-		MaxRedirects:    f.maxRedirects,
-		NoRedirects:     f.noRedirects,
-		CACertFile:      f.caCertFile,
-		ClientCertFile:  f.clientCertFile,
-		ClientKeyFile:   f.clientKeyFile,
-		SNI:             f.sni,
-		ResolveIP:       f.resolveIP,
-		WarnDays:        f.warnDays,
-		IPv4Only:        f.ipv4Only,
-		IPv6Only:        f.ipv6Only,
-		ProxyURL:        f.proxyURL,
-		NoProxy:         f.noProxy,
-		CheckOCSP:       f.checkOCSP,
-		CheckHTTP3:      f.checkHTTP3,
-		StartTLS:        f.startTLS,
+		Timeout:        f.timeout,
+		Method:         f.method,
+		Headers:        f.headers,
+		Origin:         f.origin,
+		CORSMethod:     f.corsMethod,
+		CORSHeaders:    f.corsHeaders,
+		MaxRedirects:   f.maxRedirects,
+		NoRedirects:    f.noRedirects,
+		CACertFile:     f.caCertFile,
+		ClientCertFile: f.clientCertFile,
+		ClientKeyFile:  f.clientKeyFile,
+		SNI:            f.sni,
+		ResolveIP:      f.resolveIP,
+		WarnDays:       f.warnDays,
+		IPv4Only:       f.ipv4Only,
+		IPv6Only:       f.ipv6Only,
+		ProxyURL:       f.proxyURL,
+		NoProxy:        f.noProxy,
+		CheckOCSP:      f.checkOCSP,
+		CheckHTTP3:     f.checkHTTP3,
 	}
 }
 
@@ -463,15 +437,6 @@ func validateFlags(f cliFlags) error {
 	if f.outputFile != "" && f.tuiMode {
 		return errors.New("-o/--output cannot be combined with --tui")
 	}
-	normStartTLS := strings.ToLower(strings.TrimSpace(f.startTLS))
-	switch normStartTLS {
-	case "", "auto", "smtp", "imap", "postgres", "postgresql":
-	default:
-		return fmt.Errorf("unsupported --starttls protocol %q (expected auto, smtp, imap, or postgres)", f.startTLS)
-	}
-	if f.checkHTTP3 && normStartTLS != "" && normStartTLS != "auto" {
-		return errors.New("--http3 cannot be combined with --starttls")
-	}
 	return nil
 }
 
@@ -560,9 +525,8 @@ Quickstart:
   whyhttps https://api.example.com
   whyhttps api.example.com:8443 --short
   whyhttps https://api.example.com --compare https://staging.example.com
-  whyhttps demo
 
-Run 'whyhttps --help' for all flags, subcommands, and exit codes.`)
+Run 'whyhttps --help' for all flags and exit codes.`)
 }
 
 type flagGroup struct {
@@ -577,14 +541,14 @@ var rootFlagGroups = []flagGroup{
 	},
 	{
 		title: "TLS & Protocol Flags",
-		names: []string{"cacert", "cert", "key", "sni", "ocsp", "http3", "starttls", "warn-days"},
+		names: []string{"cacert", "cert", "key", "sni", "ocsp", "http3", "warn-days"},
 	},
 	{
 		title: "Network, HTTP & CORS Flags",
 		names: []string{
 			"ipv4", "ipv6", "resolve", "proxy", "no-proxy",
 			"method", "header", "max-redirects", "no-redirects", "timeout",
-			"origin", "cors-method", "cors-headers", "cors-credentials",
+			"origin", "cors-method", "cors-headers",
 		},
 	},
 	{
@@ -601,32 +565,10 @@ func installGroupedRootUsage(rootCmd *cobra.Command) {
 		}
 		cmd.InitDefaultHelpFlag()
 		out := cmd.OutOrStdout()
-		_, _ = fmt.Fprintf(out, "Usage:\n  %s\n  %s [command]\n", cmd.UseLine(), cmd.CommandPath())
-		writeAvailableCommands(out, cmd.Commands())
+		_, _ = fmt.Fprintf(out, "Usage:\n  %s\n", cmd.UseLine())
 		writeGroupedFlags(out, cmd)
-		_, _ = fmt.Fprintf(out, "\nUse \"%s [command] --help\" for more information about a command.\n", cmd.CommandPath())
 		return nil
 	})
-}
-
-func writeAvailableCommands(out io.Writer, cmds []*cobra.Command) {
-	var avail []*cobra.Command
-	maxName := 0
-	for _, c := range cmds {
-		if c.IsAvailableCommand() || c.Name() == "help" {
-			avail = append(avail, c)
-			if len(c.Name()) > maxName {
-				maxName = len(c.Name())
-			}
-		}
-	}
-	if len(avail) == 0 {
-		return
-	}
-	_, _ = fmt.Fprintln(out, "\nAvailable Commands:")
-	for _, c := range avail {
-		_, _ = fmt.Fprintf(out, "  %-*s  %s\n", maxName, c.Name(), c.Short)
-	}
 }
 
 func writeGroupedFlags(out io.Writer, cmd *cobra.Command) {

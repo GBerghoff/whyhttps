@@ -75,7 +75,7 @@ try {
     }
 
     Write-Host "Installed whyhttps $Version to $(Join-Path $InstallDir $Binary)"
-    Write-Host "Run 'whyhttps demo' or 'whyhttps --help' to get started."
+    Write-Host "Run 'whyhttps --help' to get started."
 } finally {
     Remove-Item -Recurse -Force $TempDir -ErrorAction SilentlyContinue
 }

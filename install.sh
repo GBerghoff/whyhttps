@@ -82,4 +82,4 @@ else
 fi
 
 echo "Installed ${BINARY} ${VERSION} to ${INSTALL_DIR}/${BINARY}"
-echo "Run '${BINARY} demo' or '${BINARY} --help' to get started."
+echo "Run '${BINARY} --help' to get started."

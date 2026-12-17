@@ -176,9 +176,9 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	if code != diag.ExitUsage {
 		t.Fatalf("bad scheme exit=%d, want 2", code)
 	}
-	code, _ = runCLI(t, bin, "tui", "https://127.0.0.1:"+okPort)
+	code, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--tui")
 	if code != diag.ExitUsage {
-		t.Fatalf("non-tty tui exit=%d, want 2", code)
+		t.Fatalf("non-tty --tui exit=%d, want 2", code)
 	}
 
 	// Exit 3: DNS failure (invalid --resolve IP)
@@ -279,12 +279,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 		t.Fatalf("--proxy + --no-proxy exit=%d, want 2", code)
 	}
 
-	// STARTTLS / HTTP3 conflict validation & -o snapshot saving + file-aware --compare.
-	code, _ = runCLI(t, bin, "smtp://127.0.0.1:"+okPort, "--http3", "--starttls", "smtp")
-	if code != diag.ExitUsage {
-		t.Fatalf("--http3 + --starttls exit=%d, want 2", code)
-	}
-
+	// -o snapshot saving + file-aware --compare.
 	snap1 := filepath.Join(t.TempDir(), "healthy.json")
 	snap2 := filepath.Join(t.TempDir(), "badchain.json")
 	code, _ = runCLI(t, bin, "https://127.0.0.1:"+okPort, "--cacert", okRoot, "--no-proxy", "-o", snap1, "--short", "--no-color")
@@ -306,47 +301,6 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 	code, mixedCmpOut := runCLI(t, bin, "https://127.0.0.1:"+okPort, "--compare", snap2, "--cacert", okRoot, "--no-proxy", "--no-color")
 	if code != diag.ExitTLS || !strings.Contains(mixedCmpOut, "whyhttps compare") {
 		t.Fatalf("live vs snapshot compare unexpected: exit=%d out=%s", code, mixedCmpOut)
-	}
-}
-
-func TestCLIDemoSubcommand(t *testing.T) {
-	bin := buildBinary(t)
-
-	code, out := runCLI(t, bin, "demo", "--no-color")
-	if code != 0 || !strings.Contains(out, "whyhttps demo") || !strings.Contains(out, "ocsp-revoked") {
-		t.Fatalf("demo default failed: code=%d out=%s", code, out)
-	}
-
-	code, shortOut := runCLI(t, bin, "demo", "--short", "--no-color")
-	if code != 0 || !strings.Contains(shortOut, "missing-intermediate") || !strings.Contains(shortOut, "bad-cors") {
-		t.Fatalf("demo --short failed: code=%d out=%s", code, shortOut)
-	}
-
-	code, mdOut := runCLI(t, bin, "demo", "--md")
-	if code != 0 || !strings.Contains(mdOut, "## whyhttps demo") || !strings.Contains(mdOut, "## whyhttps compare") {
-		t.Fatalf("demo --md failed: code=%d out=%s", code, mdOut)
-	}
-
-	code, jsonOut := runCLI(t, bin, "demo", "--json")
-	if code != 0 {
-		t.Fatalf("demo --json exit=%d, want 0", code)
-	}
-	var parsed struct {
-		Scenarios []any `json:"scenarios"`
-		Compare   any   `json:"compare"`
-	}
-	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil || len(parsed.Scenarios) != 9 || parsed.Compare == nil {
-		t.Fatalf("demo --json invalid shape: err=%v out=%s", err, jsonOut)
-	}
-
-	code, singleOut := runCLI(t, bin, "demo", "missing-intermediate", "--json")
-	if code != 0 || !strings.Contains(singleOut, "missing_intermediate") {
-		t.Fatalf("demo single scenario failed: code=%d out=%s", code, singleOut)
-	}
-
-	code, _ = runCLI(t, bin, "demo", "unknown-scenario")
-	if code != diag.ExitUsage {
-		t.Fatalf("demo unknown scenario exit=%d, want 2", code)
 	}
 }
 
@@ -395,7 +349,7 @@ func TestExecuteInProcessUXAndCoverage(t *testing.T) {
 	if code != diag.ExitUsage || stdout != "" {
 		t.Fatalf("zero-arg: code=%d stdout=%q, want 2 and empty stdout", code, stdout)
 	}
-	if !strings.Contains(stderr, "Quickstart:") || strings.Contains(stderr, "--cors-credentials") {
+	if !strings.Contains(stderr, "Quickstart:") || strings.Contains(stderr, "--cors-headers") {
 		t.Fatalf("zero-arg stderr should show compact quickstart without full flag dump:\n%s", stderr)
 	}
 
@@ -405,7 +359,7 @@ func TestExecuteInProcessUXAndCoverage(t *testing.T) {
 		t.Fatalf("zero-arg --json: code=%d stdout=%q", code, stdout)
 	}
 
-	// Root --help groups flags into 4 sections and hides default 'completion' command.
+	// Root --help groups flags into 4 sections with zero subcommands.
 	code, helpOut, _ := runInProcess(t, "--help")
 	if code != diag.ExitOK {
 		t.Fatalf("--help exit=%d, want 0", code)
@@ -420,27 +374,21 @@ func TestExecuteInProcessUXAndCoverage(t *testing.T) {
 			t.Fatalf("--help missing section %q:\n%s", section, helpOut)
 		}
 	}
-	if strings.Contains(helpOut, "  completion ") {
-		t.Fatalf("--help should hide default completion subcommand:\n%s", helpOut)
+	if strings.Contains(helpOut, "Available Commands:") || strings.Contains(helpOut, "--cors-credentials") || strings.Contains(helpOut, "--starttls") {
+		t.Fatalf("--help should not expose subcommands or removed flags:\n%s", helpOut)
 	}
 
-	// Subcommand --help falls back to Cobra's command usage cleanly.
-	code, demoHelp, _ := runInProcess(t, "demo", "--help")
-	if code != diag.ExitOK || !strings.Contains(demoHelp, "whyhttps demo [scenario] [flags]") {
-		t.Fatalf("demo --help failed: code=%d out=%s", code, demoHelp)
-	}
-
-	// Version flag and subcommand.
+	// Version flag (-v / --version).
 	code, verOut, _ := runInProcess(t, "--version")
 	if code != diag.ExitOK || !strings.Contains(verOut, "whyhttps ") {
 		t.Fatalf("--version failed: code=%d out=%s", code, verOut)
 	}
-	code, verSubOut, _ := runInProcess(t, "version")
-	if code != diag.ExitOK || !strings.Contains(verSubOut, "whyhttps ") {
-		t.Fatalf("version subcommand failed: code=%d out=%s", code, verSubOut)
+	code, verShortOut, _ := runInProcess(t, "-v")
+	if code != diag.ExitOK || !strings.Contains(verShortOut, "whyhttps ") {
+		t.Fatalf("-v failed: code=%d out=%s", code, verShortOut)
 	}
 
-	// In-process diagnostic, compare, batch, and demo execution.
+	// In-process diagnostic, compare, and batch execution.
 	okPort, okRoot, stopOK := startCLITestPKIServer(t, false, 90)
 	defer stopOK()
 	badPort, _, stopBad := startCLITestPKIServer(t, true, 90)
@@ -460,10 +408,5 @@ func TestExecuteInProcessUXAndCoverage(t *testing.T) {
 	code, batchOut, _ := runInProcess(t, "https://127.0.0.1:"+okPort, "https://127.0.0.1:"+okPort, "--cacert", okRoot, "--no-proxy", "--no-color")
 	if code != diag.ExitOK || !strings.Contains(batchOut, "batch (2 total:") {
 		t.Fatalf("in-process batch exit=%d, out=%s", code, batchOut)
-	}
-
-	code, demoOut, _ := runInProcess(t, "demo", "healthy", "--short", "--no-color")
-	if code != diag.ExitOK || !strings.Contains(demoOut, "healthy") {
-		t.Fatalf("in-process demo exit=%d, out=%s", code, demoOut)
 	}
 }

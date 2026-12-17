@@ -45,7 +45,10 @@ jobs:
       - name: Generate snapshot fixture for action smoke test
         if: matrix.os == 'ubuntu-latest'
         shell: bash
-        run: go run ./cmd/whyhttps demo healthy --json > "${RUNNER_TEMP}/healthy.json"
+        run: |
+          cat <<'EOF' > "${RUNNER_TEMP}/healthy.json"
+          {"schema_version":"1","target":{"raw":"https://api.example.com","url":"https://api.example.com","scheme":"https","host":"api.example.com","port":"443"},"verdict":"ok","exit_code":0,"root_cause_code":"healthy","root_cause":"Endpoint is healthy.","stages":{},"timings_ms":{"total":12.3},"warnings":[]}
+          EOF
       - name: Run local action.yml (source build)
         if: matrix.os == 'ubuntu-latest'
         id: action_smoke
@@ -53,6 +56,13 @@ jobs:
         with:
           version: source
           targets: ${{ runner.temp }}/healthy.json
+      - name: Verify action outputs
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          test "${{ steps.action_smoke.outputs.exit-code }}" = "0"
+          test "${{ steps.action_smoke.outputs.verdict }}" = "ok"
+          test -s "${{ steps.action_smoke.outputs.summary-file }}"
 
   lint:
     runs-on: ubuntu-latest
