@@ -170,9 +170,9 @@ func TestLoopbackTLSFailureCases(t *testing.T) {
 
 	t.Run("missing intermediate with AIA returns exit 5", func(t *testing.T) {
 		leaf, key, _, _ := pki.issueLeaf(t, leafSpec{
-			cn:       "127.0.0.1",
-			ips:      []net.IP{net.ParseIP("127.0.0.1")},
-			aiaURLs:  []string{"http://pki.example.internal/intermediate.crt"},
+			cn:      "127.0.0.1",
+			ips:     []net.IP{net.ParseIP("127.0.0.1")},
+			aiaURLs: []string{"http://pki.example.internal/intermediate.crt"},
 		})
 		// Omit pki.IntermediateCert intentionally.
 		port, stop := startTLSServer(t, &tls.Config{

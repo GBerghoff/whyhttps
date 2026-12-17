@@ -111,12 +111,12 @@ func runDNS(ctx context.Context, t *target.Target, opts Options) *diag.DNSStage 
 	defer cancel()
 
 	var (
-		cname   string
-		v4IPs   []net.IP
-		v6IPs   []net.IP
-		v4Err   error
-		v6Err   error
-		wg      sync.WaitGroup
+		cname string
+		v4IPs []net.IP
+		v6IPs []net.IP
+		v4Err error
+		v6Err error
+		wg    sync.WaitGroup
 	)
 
 	wg.Add(1)

@@ -93,17 +93,17 @@ func newTestPKI(t *testing.T) *testPKI {
 }
 
 type leafSpec struct {
-	cn         string
-	dnsNames   []string
-	ips        []net.IP
-	notBefore  time.Time
-	notAfter   time.Time
+	cn            string
+	dnsNames      []string
+	ips           []net.IP
+	notBefore     time.Time
+	notAfter      time.Time
 	aiaURLs       []string
 	ocspServers   []string
 	crlDistPoints []string
 	selfSigned    bool
-	signByRoot bool
-	extUsage   []x509.ExtKeyUsage
+	signByRoot    bool
+	extUsage      []x509.ExtKeyUsage
 }
 
 func (p *testPKI) issueLeaf(t *testing.T, spec leafSpec) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte) {

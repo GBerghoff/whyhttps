@@ -2,14 +2,14 @@
 
 Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while failing in `curl`, Go, or Node.
 
-One command checks local overrides, DNS and Happy-Eyeballs IPv4/IPv6 reachability, HTTP/SOCKS5 proxies, TLS handshake and X.509 chain presentation, optional OCSP revocation, HTTP redirects, timing waterfalls, and CORS preflight rules.
+One command checks local overrides, DNS and Happy-Eyeballs IPv4/IPv6 reachability, HTTP/SOCKS5 proxies, TLS handshake, corporate MITM inspection proxies, X.509 chain presentation, optional OCSP/CRL revocation, HTTP redirects, `Alt-Svc: h3` hints, timing waterfalls, and CORS preflight rules.
 
 ## Quick demo
 
 Try `whyhttps` offline with no Docker or external network required:
 
 ```bash
-# Run all 8 live loopback scenarios + comparison
+# Run all 9 live loopback scenarios + comparison
 whyhttps demo
 
 # Interactive TUI across all demo scenarios (cycle with '[' and ']')
@@ -52,9 +52,25 @@ fix:     Serve the full certificate chain (leaf + intermediate) on the server ..
 timings: dns=4.1ms tcp=8.2ms tls=14.5ms ttfb=20.0ms total=48.0ms
 ```
 
-## Build from source
+## Install
 
-Pure Go (`CGO_ENABLED=0`), no runtime dependencies.
+```bash
+# Homebrew (macOS / Linux)
+brew install GBerghoff/tap/whyhttps
+
+# Shell installer (Linux / macOS, SHA256-verified)
+curl -fsSL https://raw.githubusercontent.com/GBerghoff/whyhttps/main/install.sh | sh
+
+# Go install
+go install github.com/GBerghoff/whyhttps/cmd/whyhttps@latest
+```
+
+```powershell
+# Windows PowerShell (SHA256-verified)
+irm https://raw.githubusercontent.com/GBerghoff/whyhttps/main/install.ps1 | iex
+```
+
+From source (`CGO_ENABLED=0`, no runtime dependencies):
 
 ```bash
 go build -o whyhttps ./cmd/whyhttps
@@ -82,7 +98,7 @@ whyhttps https://api.example.com --short
 whyhttps https://api.example.com --json
 whyhttps https://api.example.com --md
 
-# Opt-in OCSP revocation check
+# Opt-in OCSP/CRL revocation check
 whyhttps https://api.example.com --ocsp
 
 # Explicit HTTP/HTTPS/SOCKS5 proxy
@@ -117,11 +133,11 @@ whyhttps tui https://prod.example.com --compare https://staging.example.com
 | Code | Meaning |
 |---|---|
 | `0` | Healthy, no warnings |
-| `1` | Reachable and verified, with warnings (expiring cert, IPv6 blackhole/fallback, chain order, hosts override) |
+| `1` | Reachable and verified, with warnings (expiring cert, IPv6 blackhole/fallback, trusted corporate MITM CA, chain order, hosts override) |
 | `2` | Invalid arguments, conflicting flags, or invalid target URL |
 | `3` | DNS resolution failure (NXDOMAIN, timeout, no records) |
 | `4` | TCP or proxy connection failure (refused, timeout, 407/SOCKS5 auth) |
-| `5` | TLS or X.509 certificate failure (missing intermediate, mTLS required, expired, revoked, wrong SAN, untrusted CA) |
+| `5` | TLS or X.509 certificate failure (missing intermediate, mTLS required, expired, revoked, wrong SAN, corporate MITM untrusted, untrusted CA) |
 | `6` | HTTP 4xx/5xx error or redirect loop |
 | `7` | CORS preflight (`OPTIONS`) failure |
 

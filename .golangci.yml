@@ -19,6 +19,9 @@ linters:
       # G402: InsecureSkipVerify is deliberate for diagnostic handshake inspection before strict verification
       - linters: [gosec]
         text: "G402"
+      # G704: SSRF via taint analysis is expected for a diagnostic tool targeting user-supplied URLs
+      - linters: [gosec]
+        text: "G704"
 
 issues:
   max-issues-per-linter: 0

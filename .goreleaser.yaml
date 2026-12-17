@@ -36,6 +36,20 @@ sboms:
     documents:
       - "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}.sbom.json"
 
+signs:
+  - cmd: cosign
+    env:
+      - COSIGN_EXPERIMENTAL=1
+    certificate: "${artifact}.pem"
+    args:
+      - sign-blob
+      - "--output-certificate=${certificate}"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+
 changelog:
   sort: asc
   filters:
@@ -48,3 +62,17 @@ release:
   github:
     owner: GBerghoff
     name: whyhttps
+
+brews:
+  - name: whyhttps
+    repository:
+      owner: GBerghoff
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/GBerghoff/whyhttps"
+    description: "Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while failing in code"
+    license: "MIT"
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/whyhttps --version")

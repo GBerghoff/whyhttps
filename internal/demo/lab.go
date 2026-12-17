@@ -728,7 +728,7 @@ func (l *Lab) listenHTTP(handler http.Handler) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	l.servers = append(l.servers, srv)
 	go func() { _ = srv.Serve(ln) }()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
@@ -741,7 +741,7 @@ func (l *Lab) listenTLS(cfg *tls.Config, handler http.Handler) (string, error) {
 		return "", err
 	}
 	tlsLn := tls.NewListener(rawLn, cfg)
-	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	l.servers = append(l.servers, srv)
 	go func() { _ = srv.Serve(tlsLn) }()
 	_, port, _ := net.SplitHostPort(rawLn.Addr().String())
