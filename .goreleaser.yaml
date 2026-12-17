@@ -22,11 +22,11 @@ builds:
       - -s -w -X main.version={{.Version}}
 
 archives:
-  - format: tar.gz
+  - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
 
 checksum:
   name_template: "checksums.txt"
@@ -72,7 +72,7 @@ brews:
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
     homepage: "https://github.com/GBerghoff/whyhttps"
-    description: "Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while failing in code"
+    description: "Find out why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while breaking in code"
     license: "MIT"
     test: |
       assert_match version.to_s, shell_output("#{bin}/whyhttps --version")

@@ -2,6 +2,11 @@
 
 # whyhttps
 
+[![CI](https://github.com/GBerghoff/whyhttps/actions/workflows/ci.yml/badge.svg)](https://github.com/GBerghoff/whyhttps/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/GBerghoff/whyhttps)](https://github.com/GBerghoff/whyhttps/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macos%20%7C%20windows-lightgrey)](https://github.com/GBerghoff/whyhttps/releases)
+
 Find out why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while breaking in `curl`, Go, or Node.
 
 Checks local `hosts` / proxy / CA env vars, DNS, IPv4 vs IPv6 reachability, TLS certificate chains, HTTP redirects, and CORS preflight headers in one pass.

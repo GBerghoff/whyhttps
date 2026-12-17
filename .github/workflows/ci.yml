@@ -42,6 +42,17 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Vet
         run: go vet ./...
+      - name: Generate snapshot fixture for action smoke test
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: go run ./cmd/whyhttps demo healthy --json > "${RUNNER_TEMP}/healthy.json"
+      - name: Run local action.yml (source build)
+        if: matrix.os == 'ubuntu-latest'
+        id: action_smoke
+        uses: ./
+        with:
+          version: source
+          targets: ${{ runner.temp }}/healthy.json
 
   lint:
     runs-on: ubuntu-latest
@@ -53,3 +64,17 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: latest
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@v0
+      - name: Validate GoReleaser config
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: latest
+          args: check
+      - name: Dry-run GoReleaser snapshot build + SBOMs + Homebrew formula
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: latest
+          args: release --snapshot --clean --skip=sign
