@@ -63,16 +63,14 @@ release:
     owner: GBerghoff
     name: whyhttps
 
-brews:
+homebrew_casks:
   - name: whyhttps
+    binaries:
+      - whyhttps
     repository:
       owner: GBerghoff
       name: homebrew-tap
       branch: main
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    directory: Formula
     homepage: "https://github.com/GBerghoff/whyhttps"
     description: "Find out why an HTTPS or HTTP endpoint is failing, stalling, or working in a browser while breaking in code"
-    license: "MIT"
-    test: |
-      assert_match version.to_s, shell_output("#{bin}/whyhttps --version")
