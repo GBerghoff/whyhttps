@@ -168,7 +168,7 @@ func RunHTTP3(
 	}
 	req.Header.Set("User-Agent", "whyhttps/0.1")
 	reqHeaders, _ := parseRequestHeaders(opts.Headers)
-	applyHeaders(req.Header, reqHeaders, false)
+	applyRequestHeaders(req, reqHeaders, false)
 
 	resp, err := client.Do(req)
 

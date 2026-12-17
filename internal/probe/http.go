@@ -46,7 +46,38 @@ func RunHTTP(
 	}
 
 	reqHeaders, hasSensitiveAuth := parseRequestHeaders(opts.Headers)
-	client := buildDiagnosticHTTPClient(t, tcpTarget, proxy, tlsSession, opts)
+	var (
+		redirectMu          sync.Mutex
+		lastRedirectTLS     *diag.TLSStage
+		lastRedirectSession *tlsProbeSession
+		redirectInsecure    bool
+	)
+	applyRedirectTLS := func() (*diag.TLSStage, *tlsProbeSession) {
+		redirectMu.Lock()
+		hopTLS := lastRedirectTLS
+		hopSess := lastRedirectSession
+		insec := redirectInsecure
+		redirectMu.Unlock()
+		if tlsStage != nil && hopTLS != nil {
+			if tlsStage.Skipped || (tlsStage.Status != diag.StatusFail && hopTLS.Status == diag.StatusFail) {
+				*tlsStage = *hopTLS
+			}
+		}
+		if insec {
+			stage.ProbedInsecure = true
+		}
+		return hopTLS, hopSess
+	}
+
+	client := buildDiagnosticHTTPClientWithRedirectHook(t, tcpTarget, proxy, tlsSession, opts, func(hopTLS *diag.TLSStage, hopSess *tlsProbeSession) {
+		redirectMu.Lock()
+		lastRedirectTLS = hopTLS
+		lastRedirectSession = hopSess
+		if hopTLS != nil && !hopTLS.Verified {
+			redirectInsecure = true
+		}
+		redirectMu.Unlock()
+	})
 	defer client.CloseIdleConnections()
 
 	curURL := t.RawURL
@@ -71,7 +102,7 @@ func RunHTTP(
 			return stage, timings
 		}
 		req.Header.Set("User-Agent", "whyhttps/0.1")
-		applyHeaders(req.Header, reqHeaders, stripAuth)
+		applyRequestHeaders(req, reqHeaders, stripAuth)
 
 		if hopIdx == 0 {
 			trace := &httptrace.ClientTrace{
@@ -94,10 +125,15 @@ func RunHTTP(
 		}
 
 		resp, err := client.Do(req)
+		hopTLS, hopSess := applyRedirectTLS()
 		if err != nil {
-			// Check for TLS 1.3 post-handshake mTLS alert.
-			if tlsSession != nil {
-				requested, sent, cas := tlsSession.snapshot()
+			// Check for TLS 1.3 post-handshake mTLS alert on initial or redirected TLS session.
+			activeSess := tlsSession
+			if hopSess != nil {
+				activeSess = hopSess
+			}
+			if activeSess != nil {
+				requested, sent, cas := activeSess.snapshot()
 				if requested && !sent && isMTLSPostHandshakeErr(err) && tlsStage != nil {
 					tlsStage.Status = diag.StatusFail
 					tlsStage.Verified = false
@@ -109,9 +145,18 @@ func RunHTTP(
 					stage.Status = diag.StatusSkip
 					stage.Skipped = true
 					stage.SkipReason = "aborted by TLS post-handshake mTLS alert"
+					stage.Hops = hops
 					stage.DurationMs = elapsedMs(start)
 					return stage, timings
 				}
+			}
+			if hopTLS != nil && hopTLS.Status == diag.StatusFail && !strings.HasPrefix(hopTLS.ErrorKind, "tcp_") {
+				stage.Status = diag.StatusSkip
+				stage.Skipped = true
+				stage.SkipReason = "TLS handshake did not complete on redirect target"
+				stage.Hops = hops
+				stage.DurationMs = elapsedMs(start)
+				return stage, timings
 			}
 
 			stage.Status = diag.StatusFail
@@ -263,8 +308,15 @@ func RunHTTP(
 
 	if finalResp.StatusCode >= 400 {
 		stage.Status = diag.StatusFail
-		stage.ErrorKind = "http_status_error"
-		stage.Error = fmt.Sprintf("HTTP %d (%s)", finalResp.StatusCode, finalResp.Status)
+		if detected, vendor := detectWAFChallenge(finalResp.StatusCode, finalResp.Header, bodySnippet); detected {
+			stage.WAFDetected = true
+			stage.WAFVendor = vendor
+			stage.ErrorKind = "waf_blocked"
+			stage.Error = fmt.Sprintf("HTTP %d (%s): blocked or challenged by %s", finalResp.StatusCode, finalResp.Status, vendor)
+		} else {
+			stage.ErrorKind = "http_status_error"
+			stage.Error = fmt.Sprintf("HTTP %d (%s)", finalResp.StatusCode, finalResp.Status)
+		}
 	}
 
 	stage.DurationMs = elapsedMs(start)
@@ -277,6 +329,17 @@ func buildDiagnosticHTTPClient(
 	proxy *ProxyDecision,
 	tlsSession *tlsProbeSession,
 	opts Options,
+) *http.Client {
+	return buildDiagnosticHTTPClientWithRedirectHook(t, tcpTarget, proxy, tlsSession, opts, nil)
+}
+
+func buildDiagnosticHTTPClientWithRedirectHook(
+	t *target.Target,
+	tcpTarget *TCPTarget,
+	proxy *ProxyDecision,
+	tlsSession *tlsProbeSession,
+	opts Options,
+	onRedirectTLS func(*diag.TLSStage, *tlsProbeSession),
 ) *http.Client {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
@@ -295,79 +358,79 @@ func buildDiagnosticHTTPClient(
 	}
 	transport.TLSClientConfig = tlsCfg
 
-	if t.Scheme == "https" && tlsSession != nil && tlsSession.hasPreHandshakedConn() {
-		initialHostPort := t.HostPort
-		transport.Proxy = nil
-		transport.DialTLSContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
-			if addr == initialHostPort {
+	if proxy != nil && proxy.Active && proxy.ParsedURL != nil && !proxy.IsSOCKS5() {
+		proxyURL := proxy.ParsedURL
+		transport.Proxy = func(req *http.Request) (*url.URL, error) {
+			if strings.EqualFold(req.URL.Scheme, "http") {
+				return proxyURL, nil
+			}
+			return nil, nil
+		}
+	}
+
+	initialHostPort := t.HostPort
+	if proxy != nil && proxy.Active && proxy.IsSOCKS5() && tcpTarget != nil {
+		proxyAddr := tcpTarget.ConnectAddr
+		proxyDec := proxy
+		transport.DialContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
+			if t.Scheme == "http" && addr == initialHostPort {
+				if c := tcpTarget.TakeConn(); c != nil {
+					return c, nil
+				}
+			}
+			return dialSOCKS5(dCtx, proxyAddr, proxyDec, addr, opts.DialContext)
+		}
+	} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
+		connectAddr := tcpTarget.ConnectAddr
+		transport.DialContext = func(dCtx context.Context, network, addr string) (net.Conn, error) {
+			if t.Scheme == "http" && addr == initialHostPort {
+				if c := tcpTarget.TakeConn(); c != nil {
+					return c, nil
+				}
+				return opts.DialContext(dCtx, network, connectAddr)
+			}
+			return opts.DialContext(dCtx, network, addr)
+		}
+	} else {
+		transport.DialContext = opts.DialContext
+	}
+
+	transport.DialTLSContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
+		if t.Scheme == "https" && addr == initialHostPort {
+			if tlsSession != nil {
 				if reused := tlsSession.takeConn(); reused != nil {
 					return reused, nil
 				}
 			}
-			var rawConn net.Conn
-			var err error
-			if proxy != nil && proxy.Active {
-				proxyAddr := net.JoinHostPort(proxy.ParsedURL.Hostname(), defaultPortForProxy(proxy.ParsedURL))
-				if proxy.IsSOCKS5() {
-					rawConn, err = dialSOCKS5(dCtx, proxyAddr, proxy, addr, opts.DialContext)
-				} else {
-					rawConn, _, _, err = dialTunnel(dCtx, proxyAddr, proxy, addr, opts.DialContext)
-				}
-			} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" && addr == initialHostPort {
-				rawConn, err = opts.DialContext(dCtx, "tcp", tcpTarget.ConnectAddr)
-			} else {
-				rawConn, err = opts.DialContext(dCtx, "tcp", addr)
+			dialAddr := addr
+			if (proxy == nil || !proxy.Active) && tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
+				dialAddr = tcpTarget.ConnectAddr
 			}
+			rawConn, err := dialRedirectRaw(dCtx, addr, dialAddr, proxy, opts)
 			if err != nil {
 				return nil, err
 			}
-			cfg := tlsCfg.Clone()
-			if cfg.ServerName == "" && addr != initialHostPort {
-				host, _, splitErr := net.SplitHostPort(addr)
-				if splitErr == nil && net.ParseIP(host) == nil {
-					cfg.ServerName = host
-				}
-			}
-			tc := tls.Client(rawConn, cfg)
+			tc := tls.Client(rawConn, tlsCfg.Clone())
 			if err := tc.HandshakeContext(dCtx); err != nil {
 				_ = rawConn.Close()
 				return nil, err
 			}
 			return tc, nil
 		}
-		_ = http2.ConfigureTransport(transport)
-	} else {
-		if proxy != nil && proxy.Active && proxy.ParsedURL != nil && !proxy.IsSOCKS5() {
-			proxyURL := proxy.ParsedURL
-			transport.Proxy = func(_ *http.Request) (*url.URL, error) {
-				return proxyURL, nil
-			}
-		} else {
-			transport.Proxy = nil
-		}
 
-		if proxy != nil && proxy.Active && proxy.IsSOCKS5() && tcpTarget != nil {
-			proxyAddr := tcpTarget.ConnectAddr
-			proxyDec := proxy
-			transport.DialContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
-				return dialSOCKS5(dCtx, proxyAddr, proxyDec, addr, opts.DialContext)
+		dialAddr := addr
+		if (proxy == nil || !proxy.Active) && opts.ResolveIP != "" {
+			if rHost, rPort, splitErr := net.SplitHostPort(addr); splitErr == nil && strings.EqualFold(rHost, t.Host) {
+				dialAddr = net.JoinHostPort(opts.ResolveIP, rPort)
 			}
-		} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
-			initialHostPort := t.HostPort
-			connectAddr := tcpTarget.ConnectAddr
-			transport.DialContext = func(dCtx context.Context, network, addr string) (net.Conn, error) {
-				if addr == initialHostPort {
-					if c := tcpTarget.TakeConn(); c != nil {
-						return c, nil
-					}
-					return opts.DialContext(dCtx, network, connectAddr)
-				}
-				return opts.DialContext(dCtx, network, addr)
-			}
-		} else {
-			transport.DialContext = opts.DialContext
 		}
+		tc, hopTLS, hopSess, err := dialAndInspectRedirectTLS(dCtx, addr, dialAddr, proxy, opts)
+		if onRedirectTLS != nil {
+			onRedirectTLS(hopTLS, hopSess)
+		}
+		return tc, err
 	}
+	_ = http2.ConfigureTransport(transport)
 
 	return &http.Client{
 		Transport: transport,
@@ -399,15 +462,73 @@ func parseRequestHeaders(raw []string) (http.Header, bool) {
 	return h, hasAuth
 }
 
-func applyHeaders(dst, src http.Header, stripAuth bool) {
+func applyRequestHeaders(req *http.Request, src http.Header, stripAuth bool) {
 	for k, vals := range src {
 		if stripAuth && (strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Cookie")) {
 			continue
 		}
+		if len(vals) == 0 {
+			continue
+		}
+		if strings.EqualFold(k, "Host") {
+			req.Host = vals[len(vals)-1]
+			continue
+		}
+		if strings.EqualFold(k, "User-Agent") {
+			req.Header.Set("User-Agent", vals[len(vals)-1])
+			continue
+		}
 		for _, v := range vals {
-			dst.Add(k, v)
+			req.Header.Add(k, v)
 		}
 	}
+}
+
+func detectWAFChallenge(statusCode int, h http.Header, body []byte) (bool, string) {
+	if statusCode != http.StatusForbidden && statusCode != http.StatusTooManyRequests && statusCode != http.StatusServiceUnavailable {
+		return false, ""
+	}
+	lowerServer := strings.ToLower(h.Get("Server"))
+	lowerBody := strings.ToLower(string(body))
+
+	if h.Get("Cf-Mitigated") != "" {
+		return true, "Cloudflare"
+	}
+	if strings.Contains(lowerServer, "cloudflare") || h.Get("Cf-Ray") != "" {
+		for _, marker := range []string{
+			"attention required! | cloudflare",
+			"<title>just a moment...</title>",
+			"_cf_chl_opt",
+			"cf-browser-verification",
+			"error code: 1010",
+			"error code: 1015",
+			"error code: 1020",
+		} {
+			if strings.Contains(lowerBody, marker) {
+				return true, "Cloudflare"
+			}
+		}
+	}
+	if h.Get("X-Amzn-Waf-Action") != "" {
+		return true, "AWS WAF"
+	}
+	if strings.Contains(lowerServer, "cloudfront") && strings.Contains(lowerBody, "request blocked") {
+		return true, "AWS CloudFront WAF"
+	}
+	if (strings.Contains(lowerServer, "akamai") || h.Get("Akamai-Grn") != "") &&
+		strings.Contains(lowerBody, "access denied") && strings.Contains(lowerBody, "reference #") {
+		return true, "Akamai"
+	}
+	if h.Get("X-Datadome") != "" || h.Get("X-Datadome-Cid") != "" {
+		return true, "DataDome"
+	}
+	if h.Get("X-Iinfo") != "" || strings.Contains(lowerBody, "_incapsula_resource") {
+		return true, "Imperva"
+	}
+	if h.Get("X-Sucuri-Block") != "" || (h.Get("X-Sucuri-Id") != "" && strings.Contains(lowerBody, "sucuri website firewall")) {
+		return true, "Sucuri"
+	}
+	return false, ""
 }
 
 func readBoundedBody(r io.Reader, limit int64) ([]byte, int64) {

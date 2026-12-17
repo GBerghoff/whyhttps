@@ -12,14 +12,14 @@ license: MIT
 
 Check `whyhttps --version` first. If not installed, ask before running `go install github.com/GBerghoff/whyhttps/cmd/whyhttps@latest`.
 
-Pass `--json` (or `--short`) from non-interactive shells. Do not pass `--tui` or run `whyhttps tui`.
+Start with `--short` (~65 tokens) for a fast root-cause check; switch to `--json` only when you need full certificate chains, redirect hops, or response headers. Do not pass `--tui` or run `whyhttps tui`.
 
 ## Common commands
 
 | Case | Command |
 |---|---|
-| Standard check | `whyhttps https://api.example.com --json` |
-| Short summary | `whyhttps https://api.example.com --short` |
+| Quick root-cause check (default) | `whyhttps https://api.example.com --short` |
+| Full stage & chain details | `whyhttps https://api.example.com --json` |
 | HTTP/3 (QUIC/UDP) | `whyhttps https://api.example.com --http3 --json` |
 | STARTTLS (Postgres, SMTP, IMAP) | `whyhttps postgres://db.example.com:5432 --json` |
 | Revocation check (OCSP / CRL) | `whyhttps https://api.example.com --ocsp --json` |
@@ -38,7 +38,7 @@ Pass `--json` (or `--short`) from non-interactive shells. Do not pass `--tui` or
 - `3`: DNS failure (`stages.dns.error_kind`)
 - `4`: TCP or proxy failure (`stages.tcp.error_kind`)
 - `5`: TLS or certificate failure (`stages.tls.error_kind`, e.g. `missing_intermediate`, `mtls_required`, `cert_expired`, `cert_revoked`, `corporate_mitm_untrusted`, `hostname_mismatch`, `untrusted_ca`)
-- `6`: HTTP 4xx/5xx or redirect loop (`stages.http`)
+- `6`: HTTP 4xx/5xx, WAF/bot challenge (`waf_blocked`), or redirect loop (`stages.http`)
 - `7`: CORS preflight failure (`stages.cors.failure_code`)
 
 ## JSON fields

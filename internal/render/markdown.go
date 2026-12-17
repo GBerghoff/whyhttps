@@ -108,6 +108,9 @@ func RenderMarkdown(r *diag.Report) string {
 				if h.ProbedInsecure {
 					detail += " [probed insecure]"
 				}
+				if h.WAFDetected {
+					detail += "; WAF=" + h.WAFVendor
+				}
 				if h.HTTP3Advertised {
 					detail += "; Alt-Svc h3 advertised"
 				}

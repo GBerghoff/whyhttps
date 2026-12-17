@@ -282,7 +282,7 @@ func renderTLSStage(b *strings.Builder, tls *diag.TLSStage, th ui.Theme) {
 		fmt.Fprintf(b, "      cert[%d] (%s): %s | issuer=%s | expires=%s (%dd)\n",
 			c.Index, c.Role, name, c.Issuer, c.NotAfter.UTC().Format("2006-01-02"), c.DaysRemaining)
 		if c.Index == 0 && len(c.SANs) > 0 {
-			fmt.Fprintf(b, "        sans: %s\n", strings.Join(c.SANs, ", "))
+			fmt.Fprintf(b, "        sans: %s\n", formatSANPreview(c.SANs, tls.ServerName, 6))
 		}
 		if len(c.AIAIssuingURLs) > 0 {
 			fmt.Fprintf(b, "        aia: %s\n", strings.Join(c.AIAIssuingURLs, ", "))
@@ -319,13 +319,6 @@ func renderTLSStage(b *strings.Builder, tls *diag.TLSStage, th ui.Theme) {
 func renderHTTPStage(b *strings.Builder, h *diag.HTTPStage, th ui.Theme) {
 	mark := statusMark(h.Status, th)
 	fmt.Fprintf(b, "  %s http (%.1f ms)\n", mark, h.DurationMs)
-	if h.Skipped {
-		fmt.Fprintf(b, "      skipped: %s\n", h.SkipReason)
-		return
-	}
-	if h.ProbedInsecure {
-		fmt.Fprintf(b, "      note: probed backend after TLS verification failure\n")
-	}
 	for i, hop := range h.Hops {
 		flags := ""
 		if hop.Downgrade {
@@ -336,8 +329,18 @@ func renderHTTPStage(b *strings.Builder, h *diag.HTTPStage, th ui.Theme) {
 		}
 		fmt.Fprintf(b, "      hop[%d]: %d %s -> %s (%.1f ms)%s\n", i+1, hop.StatusCode, hop.URL, hop.Location, hop.DurationMs, flags)
 	}
+	if h.Skipped {
+		fmt.Fprintf(b, "      skipped: %s\n", h.SkipReason)
+		return
+	}
+	if h.ProbedInsecure {
+		fmt.Fprintf(b, "      note: probed backend after TLS verification failure\n")
+	}
 	if h.StatusCode > 0 {
 		fmt.Fprintf(b, "      response: %s (%s) | %d bytes | %s\n", h.HTTPStatus, h.Protocol, h.BodyBytes, h.FinalURL)
+	}
+	if h.WAFDetected {
+		fmt.Fprintf(b, "      waf: %s bot/WAF block or challenge detected\n", h.WAFVendor)
 	}
 	if h.AltSvc != "" {
 		note := ""
@@ -349,6 +352,33 @@ func renderHTTPStage(b *strings.Builder, h *diag.HTTPStage, th ui.Theme) {
 	if h.Error != "" {
 		fmt.Fprintf(b, "      error: %s\n", h.Error)
 	}
+}
+
+func formatSANPreview(sans []string, serverName string, limit int) string {
+	if len(sans) <= limit || limit <= 0 {
+		return strings.Join(sans, ", ")
+	}
+	shown := make([]string, 0, limit)
+	lowerHost := strings.ToLower(strings.TrimSpace(serverName))
+	matchIdx := -1
+	if lowerHost != "" {
+		for i, san := range sans {
+			ls := strings.ToLower(san)
+			if ls == lowerHost || (strings.HasPrefix(ls, "*.") && strings.HasSuffix(lowerHost, ls[1:]) && !strings.Contains(strings.TrimSuffix(lowerHost, ls[1:]), ".")) {
+				matchIdx = i
+				break
+			}
+		}
+	}
+	if matchIdx >= limit {
+		for i := 0; i < limit-1; i++ {
+			shown = append(shown, sans[i])
+		}
+		shown = append(shown, sans[matchIdx])
+	} else {
+		shown = append(shown, sans[:limit]...)
+	}
+	return fmt.Sprintf("%s (+%d more)", strings.Join(shown, ", "), len(sans)-len(shown))
 }
 
 func renderHTTP3Stage(b *strings.Builder, h3 *diag.HTTP3Stage, th ui.Theme) {

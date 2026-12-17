@@ -595,6 +595,13 @@ func applyHTTPFailure(r *Report) {
 	case "plain_http_on_https_port":
 		r.RootCause = "Plain HTTP request was sent to an HTTPS TLS listener (HTTP 400)."
 		r.Remediation = "Use https:// instead of http:// for this port."
+	case "waf_blocked":
+		vendor := h.WAFVendor
+		if vendor == "" {
+			vendor = "WAF"
+		}
+		r.RootCause = fmt.Sprintf("HTTP %d (%s): request was blocked or challenged by %s bot/WAF protection (often works in a browser while rejecting CLI or SDK clients).", h.StatusCode, h.HTTPStatus, vendor)
+		r.Remediation = "Test with a custom User-Agent (-H 'User-Agent: ...'), or allowlist this client/IP and exempt API routes from bot challenges in the WAF."
 	case "http_status_error":
 		r.RootCause = fmt.Sprintf("HTTP request returned error status %d (%s).", h.StatusCode, h.HTTPStatus)
 		r.Remediation = httpStatusRemediation(h.StatusCode)

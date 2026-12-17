@@ -596,3 +596,201 @@ func tlsVersionName(v uint16) string {
 		return fmt.Sprintf("0x%04x", v)
 	}
 }
+
+func dialRedirectRaw(
+	ctx context.Context,
+	proxyTargetAddr string,
+	directDialAddr string,
+	proxy *ProxyDecision,
+	opts Options,
+) (net.Conn, error) {
+	if proxy != nil && proxy.Active && proxy.ParsedURL != nil {
+		proxyAddr := net.JoinHostPort(proxy.ParsedURL.Hostname(), defaultPortForProxy(proxy.ParsedURL))
+		if proxy.IsSOCKS5() {
+			return dialSOCKS5(ctx, proxyAddr, proxy, proxyTargetAddr, opts.DialContext)
+		}
+		conn, _, _, err := dialTunnel(ctx, proxyAddr, proxy, proxyTargetAddr, opts.DialContext)
+		return conn, err
+	}
+	return opts.DialContext(ctx, "tcp", directDialAddr)
+}
+
+// dialAndInspectRedirectTLS dials and verifies a redirected HTTPS hop so cross-host
+// redirects send the right SNI and http->https upgrades still run full cert checks.
+func dialAndInspectRedirectTLS(
+	ctx context.Context,
+	addr string,
+	dialAddr string,
+	proxy *ProxyDecision,
+	opts Options,
+) (*tls.Conn, *diag.TLSStage, *tlsProbeSession, error) {
+	opts = opts.withDefaults()
+	redirectHost, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		redirectHost = addr
+	}
+	redirectSNI := ""
+	if net.ParseIP(redirectHost) == nil {
+		redirectSNI = redirectHost
+	}
+
+	start := time.Now()
+	stage := &diag.TLSStage{
+		Status:     diag.StatusOK,
+		ServerName: redirectSNI,
+	}
+
+	var clientCert tls.Certificate
+	hasClientCert := false
+	if opts.ClientCertFile != "" && opts.ClientKeyFile != "" {
+		loaded, err := tls.LoadX509KeyPair(opts.ClientCertFile, opts.ClientKeyFile)
+		if err != nil {
+			stage.Status = diag.StatusFail
+			stage.ErrorKind = "client_cert_load_failed"
+			stage.Error = fmt.Sprintf("failed to load client cert/key: %v", err)
+			stage.DurationMs = elapsedMs(start)
+			return nil, stage, nil, err
+		}
+		clientCert = loaded
+		hasClientCert = true
+	}
+
+	rootPool, extraRoots, poolErr := buildRootPool(opts)
+	if poolErr != nil {
+		stage.Status = diag.StatusFail
+		stage.ErrorKind = "ca_load_failed"
+		stage.Error = poolErr.Error()
+		stage.DurationMs = elapsedMs(start)
+		return nil, stage, nil, poolErr
+	}
+
+	session := &tlsProbeSession{}
+	session.config = &tls.Config{
+		ServerName:         redirectSNI,
+		InsecureSkipVerify: true, //nolint:gosec // Redirect probe inspects wire-order certs before strict verification.
+		MinVersion:         tls.VersionTLS10,
+		NextProtos:         []string{"h2", "http/1.1"},
+		GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			session.clientCertRequested = true
+			session.acceptableCAs = decodeAcceptableCAs(info.AcceptableCAs)
+			if hasClientCert {
+				session.clientCertSent = true
+				return &clientCert, nil
+			}
+			return &tls.Certificate{}, nil
+		},
+	}
+
+	rawConn, err := dialRedirectRaw(ctx, addr, dialAddr, proxy, opts)
+	if err != nil {
+		stage.Status = diag.StatusFail
+		stage.ErrorKind, stage.Error = classifyDialError(err)
+		stage.DurationMs = elapsedMs(start)
+		return nil, stage, nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = rawConn.SetDeadline(deadline)
+	}
+
+	tlsConn := tls.Client(rawConn, session.config)
+	handshakeStart := time.Now()
+	handshakeErr := tlsConn.HandshakeContext(ctx)
+	stage.DurationMs = elapsedMs(handshakeStart)
+
+	req, sent, cas := session.snapshot()
+	stage.ClientCertRequested = req
+	stage.ClientCertSent = sent
+	stage.AcceptableCAs = cas
+
+	if handshakeErr != nil && shouldRetryClassicalCurves(handshakeErr, req, sent) {
+		_ = rawConn.Close()
+		retryConn, retryDialErr := dialRedirectRaw(ctx, addr, dialAddr, proxy, opts)
+		if retryDialErr == nil {
+			if deadline, ok := ctx.Deadline(); ok {
+				_ = retryConn.SetDeadline(deadline)
+			}
+			classicalCurves := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
+			classicalCfg := session.config.Clone()
+			classicalCfg.CurvePreferences = classicalCurves
+			session.resetClientCertSpy()
+
+			retryTLS := tls.Client(retryConn, classicalCfg)
+			retryStart := time.Now()
+			retryErr := retryTLS.HandshakeContext(ctx)
+			if retryErr == nil {
+				rawConn = retryConn
+				tlsConn = retryTLS
+				handshakeErr = nil
+				stage.DurationMs = elapsedMs(retryStart)
+				stage.PQFallback = true
+				session.config.CurvePreferences = classicalCurves
+				req, sent, cas = session.snapshot()
+				stage.ClientCertRequested = req
+				stage.ClientCertSent = sent
+				stage.AcceptableCAs = cas
+			} else {
+				_ = retryConn.Close()
+			}
+		}
+	}
+
+	if handshakeErr != nil {
+		_ = rawConn.Close()
+		stage.Status = diag.StatusFail
+		stage.Error = handshakeErr.Error()
+		stage.ErrorKind = classifyTLSHandshakeError(handshakeErr, req, sent)
+		return nil, stage, session, handshakeErr
+	}
+
+	state := tlsConn.ConnectionState()
+	stage.Version = tlsVersionName(state.Version)
+	stage.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
+	stage.ALPN = state.NegotiatedProtocol
+	stage.OCSPStapled = len(state.OCSPResponse) > 0
+
+	if len(state.PeerCertificates) == 0 {
+		_ = tlsConn.Close()
+		stage.Status = diag.StatusFail
+		stage.ErrorKind = "tls_no_certificates"
+		stage.Error = "server presented no TLS certificates"
+		return nil, stage, session, errors.New(stage.Error)
+	}
+
+	now := opts.Now()
+	stage.Certificates = buildCertInfos(state.PeerCertificates, now)
+	stage.PresentationIssues = AnalyzePresentation(state.PeerCertificates)
+
+	hopTarget := &target.Target{Host: redirectHost, SNI: redirectSNI}
+	verifyTLSChain(hopTarget, state.PeerCertificates, rootPool, now, stage)
+	if detected, vendor, issuer := DetectCorporateMITM(state.PeerCertificates); detected {
+		trusted := stage.Verified
+		stage.CorporateMITM = &diag.CorporateMITMInfo{
+			Detected: true,
+			Vendor:   vendor,
+			Issuer:   issuer,
+			Trusted:  trusted,
+		}
+		if !trusted && (stage.ErrorKind == "untrusted_ca" || stage.ErrorKind == "self_signed_cert") {
+			stage.ErrorKind = "corporate_mitm_untrusted"
+		}
+	}
+	if opts.CheckOCSP {
+		ocspRes := checkOCSP(ctx, state.PeerCertificates, extraRoots, state.OCSPResponse, proxy, opts)
+		stage.OCSP = ocspRes
+		if ocspRes != nil && ocspRes.Status == "revoked" && stage.Status == diag.StatusOK {
+			stage.Status = diag.StatusFail
+			stage.Verified = false
+			stage.ErrorKind = "cert_revoked"
+			source := "OCSP"
+			if strings.EqualFold(ocspRes.Method, "crl") {
+				source = "CRL"
+			}
+			stage.Error = fmt.Sprintf("certificate revoked according to %s (%s)", source, ocspRes.ResponderURL)
+		}
+	}
+
+	_ = tlsConn.SetDeadline(time.Time{})
+	return tlsConn, stage, session, nil
+}

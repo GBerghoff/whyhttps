@@ -106,4 +106,4 @@ Writes a Markdown report to the job summary and exposes `exit-code`.
 
 ## AI agents
 
-Use `whyhttps <url> --json` instead of chaining `curl -v`, `openssl s_client`, and `dig`. Credentials in URLs, proxy variables, and `Authorization` / `Cookie` / API key headers are redacted automatically. An agent skill is included at [`skills/whyhttps/SKILL.md`](skills/whyhttps/SKILL.md).
+Use `whyhttps <url> --short` (~65 tokens) for quick diagnosis or `--json` for full stage details instead of chaining `curl -v`, `openssl s_client`, and `dig`. Credentials in URLs, proxy variables, and `Authorization` / `Cookie` / API key headers are redacted automatically. An agent skill is included at [`skills/whyhttps/SKILL.md`](skills/whyhttps/SKILL.md).

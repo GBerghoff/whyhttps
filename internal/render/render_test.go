@@ -132,3 +132,18 @@ func TestRenderMarkdownAndBatchFormats(t *testing.T) {
 		t.Fatalf("expected 2-element JSON array, got err=%v raw=%s", err, jsonBytes)
 	}
 }
+
+func TestFormatSANPreviewTruncatesAndPromotesTargetMatch(t *testing.T) {
+	sans := []string{
+		"a1.example.com", "a2.example.com", "a3.example.com", "a4.example.com",
+		"a5.example.com", "a6.example.com", "a7.example.com", "a8.example.com",
+		"target.example.com", "z9.example.com",
+	}
+	got := formatSANPreview(sans, "target.example.com", 6)
+	if !strings.Contains(got, "target.example.com") || !strings.Contains(got, "(+4 more)") {
+		t.Fatalf("formatSANPreview(%q) did not promote matching SAN or show (+4 more)", got)
+	}
+	if strings.Contains(got, "a6.example.com") || strings.Contains(got, "z9.example.com") {
+		t.Fatalf("formatSANPreview(%q) did not cap list to 6 entries", got)
+	}
+}

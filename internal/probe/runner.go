@@ -107,6 +107,9 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 
 	httpStage, httpTimings := RunHTTP(ctx, t, tcpTarget, proxy, tlsStage, tlsSession, opts)
 	rep.Stages.HTTP = httpStage
+	if rep.TimingsMs.TLS == 0 && tlsStage != nil && !tlsStage.Skipped && tlsStage.DurationMs > 0 {
+		rep.TimingsMs.TLS = tlsStage.DurationMs
+	}
 	rep.TimingsMs.TTFB = httpTimings.TTFB
 	rep.TimingsMs.Transfer = httpTimings.Transfer
 

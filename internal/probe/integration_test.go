@@ -613,4 +613,151 @@ func TestLoopbackTCPProxyHTTPAndCORS(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("http to https redirect verifies destination TLS certificate", func(t *testing.T) {
+		expLeaf, expKey, _, _ := pki.issueLeaf(t, leafSpec{
+			cn:        "127.0.0.1",
+			ips:       []net.IP{net.ParseIP("127.0.0.1")},
+			notBefore: time.Now().Add(-48 * time.Hour),
+			notAfter:  time.Now().Add(-24 * time.Hour),
+		})
+		httpsPort, stopHTTPS := startTLSServer(t, &tls.Config{
+			Certificates: []tls.Certificate{pki.tlsCert(t, expLeaf, expKey, pki.IntermediateCert)},
+		}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer stopHTTPS()
+
+		httpPort, stopHTTP := startHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://127.0.0.1:"+httpsPort+"/app", http.StatusMovedPermanently)
+		}))
+		defer stopHTTP()
+
+		rep := Run(context.Background(), "http://127.0.0.1:"+httpPort, baseTestOpts(t, pki))
+		if rep.ExitCode != diag.ExitTLS || rep.RootCauseCode != "cert_expired" {
+			t.Fatalf("http->https expired cert: got exit=%d code=%q (%s), want 5/cert_expired",
+				rep.ExitCode, rep.RootCauseCode, rep.RootCause)
+		}
+		if rep.Stages.TLS == nil || rep.Stages.TLS.Skipped {
+			t.Fatalf("expected TLS stage populated from https redirect hop, got %+v", rep.Stages.TLS)
+		}
+	})
+
+	t.Run("cross-host https redirect updates SNI and flags broken redirect cert", func(t *testing.T) {
+		leafA, keyA, _, _ := pki.issueLeaf(t, leafSpec{
+			cn:       "a.example.test",
+			dnsNames: []string{"a.example.test"},
+		})
+		leafBOk, keyBOk, _, _ := pki.issueLeaf(t, leafSpec{
+			cn:       "b.example.test",
+			dnsNames: []string{"b.example.test"},
+		})
+		leafBBad, keyBBad, _, _ := pki.issueLeaf(t, leafSpec{
+			cn:       "bad.example.test",
+			dnsNames: []string{"bad.example.test"},
+			aiaURLs:  []string{"http://pki.example.test/int.crt"},
+		})
+
+		certBOk := pki.tlsCert(t, leafBOk, keyBOk, pki.IntermediateCert)
+		portBOk, stopBOk := startTLSServer(t, &tls.Config{
+			GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if hello.ServerName != "b.example.test" {
+					return nil, fmt.Errorf("unexpected SNI %q, want b.example.test", hello.ServerName)
+				}
+				return &certBOk, nil
+			},
+		}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host != "b.example.test:"+strings.Split(r.Host, ":")[1] && !strings.HasPrefix(r.Host, "b.example.test") {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer stopBOk()
+
+		certBBad := pki.tlsCert(t, leafBBad, keyBBad) // omit intermediate on purpose
+		portBBad, stopBBad := startTLSServer(t, &tls.Config{
+			GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if hello.ServerName != "bad.example.test" {
+					return nil, fmt.Errorf("unexpected SNI %q, want bad.example.test", hello.ServerName)
+				}
+				return &certBBad, nil
+			},
+		}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer stopBBad()
+
+		var redirectDest string
+		portA, stopA := startTLSServer(t, &tls.Config{
+			Certificates: []tls.Certificate{pki.tlsCert(t, leafA, keyA, pki.IntermediateCert)},
+		}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, redirectDest, http.StatusMovedPermanently)
+		}))
+		defer stopA()
+
+		opts := baseTestOpts(t, pki)
+		opts.Resolver = stubResolver{v4: []net.IP{net.ParseIP("203.0.113.10")}}
+		opts.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, p, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, "127.0.0.1:"+p)
+		}
+
+		// 1) Cross-host redirect to SNI-strict healthy target succeeds.
+		redirectDest = "https://b.example.test:" + portBOk + "/ok"
+		repOK := Run(context.Background(), "https://a.example.test:"+portA, opts)
+		if repOK.ExitCode != diag.ExitOK {
+			t.Fatalf("cross-host SNI redirect failed: exit=%d code=%q (%s)",
+				repOK.ExitCode, repOK.RootCauseCode, repOK.RootCause)
+		}
+
+		// 2) Cross-host redirect to target omitting intermediate CA fails with exit 5.
+		redirectDest = "https://bad.example.test:" + portBBad + "/fail"
+		repBad := Run(context.Background(), "https://a.example.test:"+portA, opts)
+		if repBad.ExitCode != diag.ExitTLS || repBad.RootCauseCode != "missing_intermediate" {
+			t.Fatalf("cross-host broken TLS redirect: got exit=%d code=%q (%s), want 5/missing_intermediate",
+				repBad.ExitCode, repBad.RootCauseCode, repBad.RootCause)
+		}
+	})
+
+	t.Run("WAF bot challenge detection and single User-Agent header override", func(t *testing.T) {
+		port, stop := startHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			uas := r.Header.Values("User-Agent")
+			if len(uas) != 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, "duplicate User-Agent headers: %v", uas)
+				return
+			}
+			if uas[0] == "AllowedClient/1.0" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Server", "cloudflare")
+			w.Header().Set("Cf-Mitigated", "challenge")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "<html><title>Just a moment...</title></html>")
+		}))
+		defer stop()
+
+		repBlocked := Run(context.Background(), "http://127.0.0.1:"+port, baseTestOpts(t, pki))
+		if repBlocked.ExitCode != diag.ExitHTTP || repBlocked.RootCauseCode != "waf_blocked" {
+			t.Fatalf("waf block: got exit=%d code=%q (%s), want 6/waf_blocked",
+				repBlocked.ExitCode, repBlocked.RootCauseCode, repBlocked.RootCause)
+		}
+		if !repBlocked.Stages.HTTP.WAFDetected || repBlocked.Stages.HTTP.WAFVendor != "Cloudflare" {
+			t.Fatalf("expected Cloudflare WAF metadata, got %+v", repBlocked.Stages.HTTP)
+		}
+
+		optsUA := baseTestOpts(t, pki)
+		optsUA.Headers = []string{"User-Agent: AllowedClient/1.0"}
+		repAllowed := Run(context.Background(), "http://127.0.0.1:"+port, optsUA)
+		if repAllowed.ExitCode != diag.ExitOK {
+			t.Fatalf("User-Agent override failed: exit=%d code=%q (%s)",
+				repAllowed.ExitCode, repAllowed.RootCauseCode, repAllowed.RootCause)
+		}
+	})
 }

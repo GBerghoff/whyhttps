@@ -269,6 +269,8 @@ type HTTPStage struct {
 	BodyBytes              int64             `json:"body_bytes,omitempty"`
 	AltSvc                 string            `json:"alt_svc,omitempty"`
 	HTTP3Advertised        bool              `json:"http3_advertised,omitempty"`
+	WAFDetected            bool              `json:"waf_detected,omitempty"`
+	WAFVendor              string            `json:"waf_vendor,omitempty"`
 	PlainHTTPOnHTTPSPort   bool              `json:"plain_http_on_https_port,omitempty"`
 	ErrorKind              string            `json:"error_kind,omitempty"`
 	Error                  string            `json:"error,omitempty"`
