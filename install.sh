@@ -1,85 +1,97 @@
 #!/bin/sh
-set -eu
-
-# whyhttps installer
+# whyhttps Linux / macOS installer
 # Usage: curl -fsSL https://raw.githubusercontent.com/GBerghoff/whyhttps/main/install.sh | sh
+# Optional env vars: VERSION=v0.1.1 INSTALL_DIR="$HOME/.local/bin"
+set -eu
 
 REPO="GBerghoff/whyhttps"
 BINARY="whyhttps"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+OS="$(uname -s)"
 case "$OS" in
-    darwin) OS="darwin" ;;
-    linux) OS="linux" ;;
+    Linux)  GOOS="linux" ;;
+    Darwin) GOOS="darwin" ;;
     *)
-        echo "Unsupported OS for install.sh: $OS (use install.ps1 on Windows)" >&2
+        echo "Unsupported OS: $OS (use install.ps1 on Windows)" >&2
         exit 1
         ;;
 esac
 
-ARCH=$(uname -m)
+ARCH="$(uname -m)"
 case "$ARCH" in
-    x86_64|amd64) ARCH="amd64" ;;
-    arm64|aarch64) ARCH="arm64" ;;
+    x86_64|amd64)   GOARCH="amd64" ;;
+    arm64|aarch64)  GOARCH="arm64" ;;
     *)
         echo "Unsupported architecture: $ARCH" >&2
         exit 1
         ;;
 esac
 
-if [ -z "${VERSION:-}" ]; then
-    VERSION=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+VERSION="${VERSION:-}"
+if [ -z "$VERSION" ] || [ "$VERSION" = "latest" ]; then
+    EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+    VERSION="${EFFECTIVE_URL##*/}"
 fi
-if [ -z "$VERSION" ]; then
-    echo "Failed to resolve release version" >&2
+VER_NO_V="${VERSION#v}"
+VERSION="v${VER_NO_V}"
+if [ -z "$VER_NO_V" ] || [ "$VER_NO_V" = "latest" ]; then
+    echo "Failed to resolve latest whyhttps release version." >&2
     exit 1
 fi
 
-VER_NO_V="${VERSION#v}"
-ARCHIVE_NAME="${BINARY}_${VER_NO_V}_${OS}_${ARCH}.tar.gz"
+ARCHIVE_NAME="${BINARY}_${VER_NO_V}_${GOOS}_${GOARCH}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
-TMPDIR=$(mktemp -d)
-trap 'rm -rf "$TMPDIR"' EXIT
+WORK_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t whyhttps.XXXXXX)"
+trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
 
-echo "Downloading ${BINARY} ${VERSION} (${OS}/${ARCH})..."
-curl -fsSL "${BASE_URL}/${ARCHIVE_NAME}" -o "${TMPDIR}/${ARCHIVE_NAME}"
-curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMPDIR}/checksums.txt"
+echo "Downloading ${BINARY} ${VERSION} (${GOOS}/${GOARCH})..."
+curl -fsSL "${BASE_URL}/${ARCHIVE_NAME}" -o "${WORK_DIR}/${ARCHIVE_NAME}"
+curl -fsSL "${BASE_URL}/checksums.txt" -o "${WORK_DIR}/checksums.txt"
 
-cd "$TMPDIR"
-EXPECTED=$(awk -v f="${ARCHIVE_NAME}" '$2 == f { print $1; exit }' checksums.txt)
+EXPECTED="$(awk -v f="${ARCHIVE_NAME}" '$2 == f { print $1; exit }' "${WORK_DIR}/checksums.txt")"
 if [ -z "$EXPECTED" ]; then
-    echo "Checksum entry for ${ARCHIVE_NAME} not found in checksums.txt" >&2
+    echo "Checksum for ${ARCHIVE_NAME} not found in checksums.txt." >&2
     exit 1
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-    ACTUAL=$(sha256sum "${ARCHIVE_NAME}" | awk '{print $1}')
+    ACTUAL="$(sha256sum "${WORK_DIR}/${ARCHIVE_NAME}" | awk '{print $1}')"
 elif command -v shasum >/dev/null 2>&1; then
-    ACTUAL=$(shasum -a 256 "${ARCHIVE_NAME}" | awk '{print $1}')
+    ACTUAL="$(shasum -a 256 "${WORK_DIR}/${ARCHIVE_NAME}" | awk '{print $1}')"
 else
-    echo "Neither sha256sum nor shasum is installed; cannot verify download" >&2
+    echo "Neither sha256sum nor shasum found for SHA-256 verification." >&2
     exit 1
 fi
 
 if [ "$EXPECTED" != "$ACTUAL" ]; then
-    echo "Checksum verification failed for ${ARCHIVE_NAME} (expected ${EXPECTED}, got ${ACTUAL})" >&2
+    echo "Checksum mismatch for ${ARCHIVE_NAME} (expected ${EXPECTED}, got ${ACTUAL})." >&2
     exit 1
 fi
 
-tar -xzf "${ARCHIVE_NAME}"
+tar -xzf "${WORK_DIR}/${ARCHIVE_NAME}" -C "${WORK_DIR}" "${BINARY}"
 
 mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 if [ -w "$INSTALL_DIR" ]; then
-    mv "${BINARY}" "${INSTALL_DIR}/${BINARY}"
-    chmod 0755 "${INSTALL_DIR}/${BINARY}"
-else
+    cp "${WORK_DIR}/${BINARY}" "${INSTALL_DIR}/.${BINARY}.tmp.$$"
+    chmod 0755 "${INSTALL_DIR}/.${BINARY}.tmp.$$"
+    mv -f "${INSTALL_DIR}/.${BINARY}.tmp.$$" "${INSTALL_DIR}/${BINARY}"
+elif command -v sudo >/dev/null 2>&1; then
     echo "Installing to ${INSTALL_DIR} (requires sudo)..."
     sudo mkdir -p "$INSTALL_DIR"
-    sudo mv "${BINARY}" "${INSTALL_DIR}/${BINARY}"
-    sudo chmod 0755 "${INSTALL_DIR}/${BINARY}"
+    sudo cp "${WORK_DIR}/${BINARY}" "${INSTALL_DIR}/.${BINARY}.tmp.$$"
+    sudo chmod 0755 "${INSTALL_DIR}/.${BINARY}.tmp.$$"
+    sudo mv -f "${INSTALL_DIR}/.${BINARY}.tmp.$$" "${INSTALL_DIR}/${BINARY}"
+else
+    echo "Cannot write to ${INSTALL_DIR} and sudo is not installed." >&2
+    echo "Re-run with: INSTALL_DIR=\"\$HOME/.local/bin\" sh" >&2
+    exit 1
 fi
 
 echo "Installed ${BINARY} ${VERSION} to ${INSTALL_DIR}/${BINARY}"
+case ":${PATH:-}:" in
+    *":${INSTALL_DIR}:"*) ;;
+    *) echo "Note: add ${INSTALL_DIR} to your PATH if it is not already included." ;;
+esac
 echo "Run '${BINARY} --help' to get started."

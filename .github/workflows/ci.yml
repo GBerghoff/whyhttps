@@ -55,7 +55,10 @@ jobs:
         uses: ./
         with:
           version: source
-          targets: ${{ runner.temp }}/healthy.json
+          targets: |
+            # comment line with multiple words must not become targets
+            ${{ runner.temp }}/healthy.json # inline comment must be stripped
+          args: '-H "Authorization: Bearer super-secret-smoke-token" -H "User-Agent: whyhttps-ci/1.0"'
       - name: Verify action outputs
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -63,6 +66,7 @@ jobs:
           test "${{ steps.action_smoke.outputs.exit-code }}" = "0"
           test "${{ steps.action_smoke.outputs.verdict }}" = "ok"
           test -s "${{ steps.action_smoke.outputs.summary-file }}"
+          ! grep -q "super-secret-smoke-token" "${{ steps.action_smoke.outputs.summary-file }}"
 
   lint:
     runs-on: ubuntu-latest

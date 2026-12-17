@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -18,12 +19,23 @@ import (
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
 	"github.com/GBerghoff/whyhttps/internal/probe"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/render"
 	"github.com/GBerghoff/whyhttps/internal/tui"
 	"github.com/GBerghoff/whyhttps/internal/ui"
 )
 
 var version = "dev"
+
+func resolveVersion() string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 type cliFlags struct {
 	jsonOut        bool
@@ -111,9 +123,10 @@ Exit Codes:
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, posArgs []string) error {
 			if f.showVersion {
-				fmt.Printf("whyhttps %s\n", version)
+				fmt.Printf("whyhttps %s\n", resolveVersion())
 				return nil
 			}
+			syncCORSAndHTTPFlags(cmd, &f)
 			targets, err := collectTargets(posArgs, f.inputFile)
 			if err != nil {
 				return exitError{code: diag.ExitUsage, err: err}
@@ -139,7 +152,7 @@ Exit Codes:
 
 	pf := rootCmd.PersistentFlags()
 	pf.SortFlags = false
-	pf.BoolVarP(&f.shortOut, "short", "s", false, "Print a short 5-line summary")
+	pf.BoolVarP(&f.shortOut, "short", "s", false, "Print a compact 4-6 line summary")
 	pf.BoolVar(&f.jsonOut, "json", false, "Output JSON")
 	pf.BoolVar(&f.mdOut, "md", false, "Output Markdown")
 	pf.BoolVar(&f.tuiMode, "tui", false, "Open interactive terminal UI")
@@ -152,7 +165,7 @@ Exit Codes:
 	pf.StringVar(&f.sni, "sni", "", "Override TLS Server Name Indication (SNI)")
 	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder or CRL for revocation status")
 	pf.BoolVar(&f.checkHTTP3, "http3", false, "Probe HTTP/3 (QUIC/UDP) reachability and ALPN")
-	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days")
+	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days (0 to disable)")
 
 	pf.BoolVarP(&f.ipv4Only, "ipv4", "4", false, "Resolve and probe IPv4 only")
 	pf.BoolVarP(&f.ipv6Only, "ipv6", "6", false, "Resolve and probe IPv6 only")
@@ -202,27 +215,53 @@ Exit Codes:
 
 func toProbeOptions(f cliFlags) probe.Options {
 	return probe.Options{
-		Timeout:        f.timeout,
-		Method:         f.method,
-		Headers:        f.headers,
-		Origin:         f.origin,
-		CORSMethod:     f.corsMethod,
-		CORSHeaders:    f.corsHeaders,
-		MaxRedirects:   f.maxRedirects,
-		NoRedirects:    f.noRedirects,
-		CACertFile:     f.caCertFile,
-		ClientCertFile: f.clientCertFile,
-		ClientKeyFile:  f.clientKeyFile,
-		SNI:            f.sni,
-		ResolveIP:      f.resolveIP,
-		WarnDays:       f.warnDays,
-		IPv4Only:       f.ipv4Only,
-		IPv6Only:       f.ipv6Only,
-		ProxyURL:       f.proxyURL,
-		NoProxy:        f.noProxy,
-		CheckOCSP:      f.checkOCSP,
-		CheckHTTP3:     f.checkHTTP3,
+		Timeout:           f.timeout,
+		Method:            f.method,
+		Headers:           f.headers,
+		Origin:            f.origin,
+		CORSMethod:        f.corsMethod,
+		CORSHeaders:       f.corsHeaders,
+		CORSCredentials:   hasCookieHeader(f.headers),
+		MaxRedirects:      f.maxRedirects,
+		NoRedirects:       f.noRedirects,
+		CACertFile:        f.caCertFile,
+		ClientCertFile:    f.clientCertFile,
+		ClientKeyFile:     f.clientKeyFile,
+		SNI:               f.sni,
+		ResolveIP:         f.resolveIP,
+		WarnDays:          f.warnDays,
+		DisableExpiryWarn: f.warnDays == 0,
+		IPv4Only:          f.ipv4Only,
+		IPv6Only:          f.ipv6Only,
+		ProxyURL:          f.proxyURL,
+		NoProxy:           f.noProxy,
+		CheckOCSP:         f.checkOCSP,
+		CheckHTTP3:        f.checkHTTP3,
 	}
+}
+
+func syncCORSAndHTTPFlags(cmd *cobra.Command, f *cliFlags) {
+	if strings.TrimSpace(f.origin) == "" {
+		return
+	}
+	methodChanged := cmd.Flags().Changed("method")
+	corsMethodChanged := cmd.Flags().Changed("cors-method")
+	if methodChanged && !corsMethodChanged {
+		f.corsMethod = f.method
+	} else if corsMethodChanged && !methodChanged {
+		f.method = f.corsMethod
+	}
+}
+
+func hasCookieHeader(headers []string) bool {
+	for _, h := range headers {
+		if idx := strings.IndexByte(h, ':'); idx > 0 {
+			if strings.EqualFold(strings.TrimSpace(h[:idx]), "cookie") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func runBatch(targets []string, f cliFlags) error {
@@ -297,9 +336,10 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 		tuiProbe := func(pCtx context.Context, targetStr string, pOpts probe.Options) *diag.Report {
 			rep, rErr := resolveReport(pCtx, targetStr, pOpts)
 			if rErr != nil {
+				safeRaw, _ := redact.URL(redact.SanitizeTerminal(targetStr))
 				return &diag.Report{
 					SchemaVersion: diag.SchemaVersion,
-					Target:        diag.TargetSummary{Raw: targetStr},
+					Target:        diag.TargetSummary{Raw: safeRaw},
 					Verdict:       diag.VerdictFail,
 					ExitCode:      diag.ExitUsage,
 					RootCauseCode: "invalid_snapshot",
@@ -363,6 +403,8 @@ func runDiagnostic(rawTarget string, f cliFlags) error {
 			_, _ = os.Stdout.Write(data)
 		case f.mdOut:
 			fmt.Print(render.RenderCompareMarkdown(cmp))
+		case f.shortOut:
+			fmt.Print(render.RenderCompareShort(cmp, noColor))
 		default:
 			fmt.Print(render.RenderCompare(cmp, noColor))
 		}
@@ -430,6 +472,9 @@ func validateFlags(f cliFlags) error {
 	}
 	if f.timeout <= 0 {
 		return errors.New("--timeout must be positive")
+	}
+	if f.warnDays < 0 {
+		return errors.New("--warn-days cannot be negative (use 0 to disable expiry warnings)")
 	}
 	if f.concurrency < 1 {
 		return errors.New("--concurrency must be at least 1")

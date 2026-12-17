@@ -49,7 +49,7 @@ func (s *redirectTLSState) syncTo(tlsStage *diag.TLSStage, httpStage *diag.HTTPS
 	s.mu.Unlock()
 
 	if tlsStage != nil && hopTLS != nil {
-		if tlsStage.Skipped || (tlsStage.Status != diag.StatusFail && hopTLS.Status == diag.StatusFail) {
+		if tlsStage.Status != diag.StatusFail {
 			*tlsStage = *hopTLS
 		}
 	}
@@ -138,9 +138,10 @@ func RunHTTP(
 		trace0    hopZeroTrace
 	)
 
+	curMethod := stage.Method
 	for hopIdx := 0; ; hopIdx++ {
 		hopStart := time.Now()
-		req, err := http.NewRequestWithContext(ctx, stage.Method, curURL.String(), nil)
+		req, err := http.NewRequestWithContext(ctx, curMethod, curURL.String(), nil)
 		if err != nil {
 			stage.Status = diag.StatusFail
 			stage.ErrorKind = "http_request_error"
@@ -191,6 +192,12 @@ func RunHTTP(
 			stage.Hops = hops
 			stage.DurationMs = elapsedMs(start)
 			return stage, timings
+		}
+		if shouldRewriteRedirectToGet(resp.StatusCode, curMethod) {
+			if curMethod == http.MethodPost {
+				stage.PostRedirectedToGet = true
+			}
+			curMethod = http.MethodGet
 		}
 		seen[nextStr] = true
 		curURL = nextURL
@@ -369,6 +376,7 @@ func classifyFinalHTTPStatus(
 		return
 	}
 	stage.Status = diag.StatusFail
+	stage.ResponsePreview = sanitizeResponsePreview(bodySnippet)
 	if detected, vendor := detectWAFChallenge(finalResp.StatusCode, finalResp.Header, bodySnippet); detected {
 		stage.WAFDetected = true
 		stage.WAFVendor = vendor
@@ -686,6 +694,27 @@ func isRedirectStatus(code int) bool {
 		code == http.StatusSeeOther ||
 		code == http.StatusTemporaryRedirect ||
 		code == http.StatusPermanentRedirect
+}
+
+func shouldRewriteRedirectToGet(code int, method string) bool {
+	if method == http.MethodGet || method == http.MethodHead {
+		return false
+	}
+	return code == http.StatusMovedPermanently || code == http.StatusFound || code == http.StatusSeeOther
+}
+
+func sanitizeResponsePreview(body []byte) string {
+	trimmed := strings.TrimSpace(redact.SanitizeTerminal(string(body)))
+	if trimmed == "" {
+		return ""
+	}
+	trimmed = strings.Join(strings.Fields(trimmed), " ")
+	const maxRunes = 200
+	runes := []rune(trimmed)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
+	}
+	return trimmed
 }
 
 func originKey(u *url.URL) string {

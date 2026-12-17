@@ -35,17 +35,18 @@ const (
 
 // Report is the top-level diagnostic result for a single target.
 type Report struct {
-	SchemaVersion string        `json:"schema_version"`
-	Target        TargetSummary `json:"target"`
-	Verdict       string        `json:"verdict"`
-	ExitCode      int           `json:"exit_code"`
-	RootCauseCode string        `json:"root_cause_code"`
-	RootCause     string        `json:"root_cause"`
-	Remediation   string        `json:"remediation"`
-	TimingsMs     TimingsMs     `json:"timings_ms"`
-	Warnings      []Warning     `json:"warnings"`
-	Stages        Stages        `json:"stages"`
-	WarnDays      int           `json:"-"`
+	SchemaVersion     string        `json:"schema_version"`
+	Target            TargetSummary `json:"target"`
+	Verdict           string        `json:"verdict"`
+	ExitCode          int           `json:"exit_code"`
+	RootCauseCode     string        `json:"root_cause_code"`
+	RootCause         string        `json:"root_cause"`
+	Remediation       string        `json:"remediation"`
+	TimingsMs         TimingsMs     `json:"timings_ms"`
+	Warnings          []Warning     `json:"warnings"`
+	Stages            Stages        `json:"stages"`
+	WarnDays          int           `json:"-"`
+	DisableExpiryWarn bool          `json:"-"`
 }
 
 // TargetSummary describes the normalized target with secrets redacted.
@@ -264,9 +265,11 @@ type HTTPStage struct {
 	RedirectLoop           bool              `json:"redirect_loop,omitempty"`
 	DowngradedToHTTP       bool              `json:"downgraded_to_http,omitempty"`
 	AuthStrippedOnRedirect bool              `json:"auth_stripped_on_redirect,omitempty"`
+	PostRedirectedToGet    bool              `json:"post_redirected_to_get,omitempty"`
 	Headers                map[string]string `json:"headers,omitempty"`
 	ContentType            string            `json:"content_type,omitempty"`
 	BodyBytes              int64             `json:"body_bytes,omitempty"`
+	ResponsePreview        string            `json:"response_preview,omitempty"`
 	AltSvc                 string            `json:"alt_svc,omitempty"`
 	HTTP3Advertised        bool              `json:"http3_advertised,omitempty"`
 	WAFDetected            bool              `json:"waf_detected,omitempty"`

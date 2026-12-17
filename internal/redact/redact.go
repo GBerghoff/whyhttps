@@ -77,6 +77,10 @@ func URL(raw string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
+	if !strings.Contains(raw, "://") && strings.ContainsAny(raw, "@?") {
+		redacted, changed := URL("https://" + raw)
+		return strings.TrimPrefix(redacted, "https://"), changed
+	}
 
 	u, err := url.Parse(raw)
 	if err != nil {

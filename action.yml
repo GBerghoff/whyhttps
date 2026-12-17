@@ -8,18 +8,22 @@ branding:
 
 inputs:
   targets:
-    description: "One or more URLs, hosts, or saved whyhttps JSON snapshot files (whitespace or newline separated)"
+    description: "One or more URLs, hosts, or saved whyhttps JSON snapshot files (whitespace or newline separated; '#' starts a comment)"
     required: true
+  compare:
+    description: "Optional second URL, host, or saved JSON snapshot file to compare side by side against a single target"
+    required: false
+    default: ""
   version:
-    description: "Release tag (e.g. v0.1.0), 'latest', or 'source' to build from the current checkout"
+    description: "Release tag (e.g. v0.1.1), 'latest', or 'source' to build from the current checkout"
     required: false
     default: "latest"
   args:
-    description: "Extra CLI flags passed to whyhttps (for example: '--http3 --ocsp')"
+    description: "Extra CLI flags passed to whyhttps (shell-quoted values supported, e.g. '--http3 -H \"Authorization: Bearer ...\"')"
     required: false
     default: ""
   fail-on-warn:
-    description: "Fail the workflow step when whyhttps exits with code 1 (warnings)"
+    description: "Fail the workflow step when whyhttps exits with code 1 (warnings such as expiring cert or unreachable HTTP/3)"
     required: false
     default: "false"
 
@@ -31,7 +35,7 @@ outputs:
     description: "Overall diagnostic verdict (ok, warn, or fail)"
     value: ${{ steps.run.outputs.verdict }}
   summary-file:
-    description: "Path to the generated Markdown report on the runner"
+    description: "Path to the generated report file on the runner"
     value: ${{ steps.run.outputs.summary-file }}
 
 runs:
@@ -41,6 +45,7 @@ runs:
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
@@ -57,7 +62,10 @@ runs:
             SRC_DIR="${ACTION_PATH}"
           fi
           (cd "${SRC_DIR}" && CGO_ENABLED=0 go build -o "${BIN_DIR}/whyhttps${EXT}" ./cmd/whyhttps)
-          echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+          case ":${PATH}:" in
+            *":${BIN_DIR}:"*) ;;
+            *) echo "${BIN_DIR}" >> "${GITHUB_PATH}" ;;
+          esac
           exit 0
         fi
 
@@ -82,11 +90,26 @@ runs:
 
         VER="${INPUT_VERSION}"
         if [ "${VER}" = "latest" ] || [ -z "${VER}" ]; then
-          VER=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [[ "${ACTION_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VER="${ACTION_REF}"
+          else
+            EFFECTIVE_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")
+            VER="${EFFECTIVE_URL##*/}"
+          fi
         fi
-        if [ -z "${VER}" ]; then
+        VER="v${VER#v}"
+        if [ "${VER}" = "v" ] || [ "${VER}" = "vlatest" ]; then
           echo "Failed to resolve whyhttps release version" >&2
           exit 1
+        fi
+
+        STAMP_FILE="${BIN_DIR}/.version"
+        if [ -x "${BIN_DIR}/whyhttps${EXT}" ] && [ -f "${STAMP_FILE}" ] && [ "$(cat "${STAMP_FILE}")" = "${VER}" ]; then
+          case ":${PATH}:" in
+            *":${BIN_DIR}:"*) ;;
+            *) echo "${BIN_DIR}" >> "${GITHUB_PATH}" ;;
+          esac
+          exit 0
         fi
 
         VER_NO_V="${VER#v}"
@@ -97,21 +120,20 @@ runs:
         fi
         BASE_URL="https://github.com/${REPO}/releases/download/${VER}"
 
-        TMPDIR=$(mktemp -d)
-        trap 'rm -rf "$TMPDIR"' EXIT
-        curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPDIR}/${ARCHIVE}"
-        curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMPDIR}/checksums.txt"
+        WORK_DIR=$(mktemp -d "${RUNNER_TEMP}/whyhttps-dl-XXXXXX")
+        trap 'rm -rf "${WORK_DIR}"' EXIT
+        curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${WORK_DIR}/${ARCHIVE}"
+        curl -fsSL "${BASE_URL}/checksums.txt" -o "${WORK_DIR}/checksums.txt"
 
-        cd "${TMPDIR}"
-        EXPECTED=$(awk -v f="${ARCHIVE}" '$2 == f { print $1; exit }' checksums.txt)
+        EXPECTED=$(awk -v f="${ARCHIVE}" '$2 == f { print $1; exit }' "${WORK_DIR}/checksums.txt")
         if [ -z "${EXPECTED}" ]; then
           echo "Checksum for ${ARCHIVE} not found in checksums.txt" >&2
           exit 1
         fi
         if command -v sha256sum >/dev/null 2>&1; then
-          ACTUAL=$(sha256sum "${ARCHIVE}" | awk '{print $1}')
+          ACTUAL=$(sha256sum "${WORK_DIR}/${ARCHIVE}" | awk '{print $1}')
         else
-          ACTUAL=$(shasum -a 256 "${ARCHIVE}" | awk '{print $1}')
+          ACTUAL=$(shasum -a 256 "${WORK_DIR}/${ARCHIVE}" | awk '{print $1}')
         fi
         if [ "${EXPECTED}" != "${ACTUAL}" ]; then
           echo "Checksum mismatch for ${ARCHIVE}" >&2
@@ -119,34 +141,48 @@ runs:
         fi
 
         if [ "${OS}" = "windows" ]; then
-          unzip -q "${ARCHIVE}" "whyhttps.exe"
-          mv "whyhttps.exe" "${BIN_DIR}/whyhttps.exe"
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "${WORK_DIR}/${ARCHIVE}" "whyhttps.exe" -d "${WORK_DIR}"
+          else
+            tar -xf "${WORK_DIR}/${ARCHIVE}" -C "${WORK_DIR}" "whyhttps.exe"
+          fi
+          mv "${WORK_DIR}/whyhttps.exe" "${BIN_DIR}/whyhttps.exe"
         else
-          tar -xzf "${ARCHIVE}" "whyhttps"
-          mv "whyhttps" "${BIN_DIR}/whyhttps"
+          tar -xzf "${WORK_DIR}/${ARCHIVE}" -C "${WORK_DIR}" "whyhttps"
+          mv "${WORK_DIR}/whyhttps" "${BIN_DIR}/whyhttps"
           chmod 0755 "${BIN_DIR}/whyhttps"
         fi
-        echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+        printf '%s' "${VER}" > "${STAMP_FILE}"
+        case ":${PATH}:" in
+          *":${BIN_DIR}:"*) ;;
+          *) echo "${BIN_DIR}" >> "${GITHUB_PATH}" ;;
+        esac
 
     - name: Run whyhttps diagnostic
       id: run
       shell: bash
       env:
         INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_COMPARE: ${{ inputs.compare }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_FAIL_ON_WARN: ${{ inputs.fail-on-warn }}
       run: |
         set -euo pipefail
-        TARGETS_FILE="${RUNNER_TEMP}/whyhttps-targets.txt"
-        : > "${TARGETS_FILE}"
-        while IFS= read -r line; do
-          for token in $line; do
-            case "$token" in
-              ""|\#*) continue ;;
-              *) printf '%s\n' "$token" >> "${TARGETS_FILE}" ;;
-            esac
+        TARGETS_FILE=$(mktemp "${RUNNER_TEMP}/whyhttps-targets-XXXXXX.txt")
+        OUT_FILE=$(mktemp "${RUNNER_TEMP}/whyhttps-summary-XXXXXX.md")
+        ERR_FILE=$(mktemp "${RUNNER_TEMP}/whyhttps-stderr-XXXXXX.txt")
+        trap 'rm -f "${TARGETS_FILE}" "${ERR_FILE}"' EXIT
+
+        set -f
+        while IFS= read -r line || [ -n "${line}" ]; do
+          clean="${line%%#*}"
+          for token in ${clean}; do
+            if [ -n "${token}" ]; then
+              printf '%s\n' "${token}" >> "${TARGETS_FILE}"
+            fi
           done
         done <<< "${INPUT_TARGETS}"
+        set +f
 
         COUNT=$(wc -l < "${TARGETS_FILE}" | tr -d ' ')
         if [ "${COUNT}" -eq 0 ]; then
@@ -154,27 +190,60 @@ runs:
           exit 2
         fi
 
-        set -f
-        # shellcheck disable=SC2206
-        EXTRA_ARGS=(${INPUT_ARGS})
-        set +f
+        EXTRA_ARGS=()
+        if [ -n "${INPUT_ARGS}" ]; then
+          if command -v python3 >/dev/null 2>&1; then
+            while IFS= read -r -d '' arg; do
+              EXTRA_ARGS+=("${arg}")
+            done < <(python3 -c 'import os, shlex, sys; [sys.stdout.write(a + "\0") for a in shlex.split(os.environ["INPUT_ARGS"])]')
+          else
+            while IFS= read -r arg; do
+              [ -n "${arg}" ] && EXTRA_ARGS+=("${arg}")
+            done < <(printf '%s' "${INPUT_ARGS}" | xargs printf '%s\n')
+          fi
+        fi
 
-        OUT_FILE="${RUNNER_TEMP}/whyhttps-summary.md"
+        FORMAT_ARGS=("--md")
+        for arg in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
+          case "${arg}" in
+            --json|--short|-s|--md) FORMAT_ARGS=() ;;
+          esac
+        done
+
+        COMPARE_ARGS=()
+        if [ -n "${INPUT_COMPARE}" ]; then
+          COMPARE_ARGS=("--compare" "${INPUT_COMPARE}")
+        fi
+
         set +e
         if [ "${COUNT}" -eq 1 ]; then
           SINGLE=$(head -n 1 "${TARGETS_FILE}")
-          whyhttps "${SINGLE}" --md ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "${OUT_FILE}"
+          whyhttps "${SINGLE}" ${COMPARE_ARGS[@]+"${COMPARE_ARGS[@]}"} ${FORMAT_ARGS[@]+"${FORMAT_ARGS[@]}"} ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "${OUT_FILE}" 2> "${ERR_FILE}"
           CODE=$?
         else
-          whyhttps --input "${TARGETS_FILE}" --md ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "${OUT_FILE}"
+          whyhttps --input "${TARGETS_FILE}" ${COMPARE_ARGS[@]+"${COMPARE_ARGS[@]}"} ${FORMAT_ARGS[@]+"${FORMAT_ARGS[@]}"} ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "${OUT_FILE}" 2> "${ERR_FILE}"
           CODE=$?
         fi
         set -e
 
+        if [ -s "${ERR_FILE}" ]; then
+          cat "${ERR_FILE}" >&2
+          if [ ! -s "${OUT_FILE}" ]; then
+            {
+              echo "## whyhttps error (exit=${CODE})"
+              echo ""
+              echo '```text'
+              cat "${ERR_FILE}"
+              echo '```'
+            } > "${OUT_FILE}"
+          fi
+        fi
+
         cat "${OUT_FILE}"
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ "${#FORMAT_ARGS[@]}" -gt 0 ]; then
           cat "${OUT_FILE}" >> "${GITHUB_STEP_SUMMARY}"
         fi
+
         if [ "${CODE}" -eq 0 ]; then
           VERDICT="ok"
         elif [ "${CODE}" -eq 1 ]; then

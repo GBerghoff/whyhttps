@@ -110,7 +110,11 @@ func mdTLSDetail(tls *diag.TLSStage) string {
 		return detail
 	}
 	if tls.Version != "" {
-		verStr := fmt.Sprintf("%s (%s, verified=%v)", tls.Version, orNone(tls.ALPN), tls.Verified)
+		alpn := orNone(tls.ALPN)
+		if tls.ALPN == "" && tls.StartTLSProtocol != "" {
+			alpn = "none"
+		}
+		verStr := fmt.Sprintf("%s (%s, verified=%v)", tls.Version, alpn, tls.Verified)
 		if tls.StartTLSProtocol != "" {
 			detail = "STARTTLS=" + tls.StartTLSProtocol + "; " + verStr
 		} else {
@@ -192,6 +196,13 @@ func writeMDCertChain(b *strings.Builder, tls *diag.TLSStage) {
 
 func writeMDTimings(b *strings.Builder, t diag.TimingsMs) {
 	b.WriteString("\n### Timings\n\n")
+	if t.HTTP3 > 0 {
+		b.WriteString("| DNS | TCP | TLS | TTFB | Transfer | HTTP/3 | Total |\n")
+		b.WriteString("|---:|---:|---:|---:|---:|---:|---:|\n")
+		fmt.Fprintf(b, "| %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms |\n",
+			t.DNS, t.TCP, t.TLS, t.TTFB, t.Transfer, t.HTTP3, t.Total)
+		return
+	}
 	b.WriteString("| DNS | TCP | TLS | TTFB | Transfer | Total |\n")
 	b.WriteString("|---:|---:|---:|---:|---:|---:|\n")
 	fmt.Fprintf(b, "| %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms |\n",

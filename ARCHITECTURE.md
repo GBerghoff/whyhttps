@@ -1,6 +1,6 @@
 # Architecture
 
-`whyhttps` runs a single connection pass through local environment checks, DNS/TCP, TLS, HTTP, and optional CORS preflight, then reports the earliest failure and how to fix it.
+`whyhttps` probes local environment settings, DNS/TCP, TLS, HTTP redirects, and optional HTTP/3 or CORS preflight, reusing the dialed TCP+TLS connection for the initial HTTP hop and reporting the earliest failure and how to fix it.
 
 ## Layout
 

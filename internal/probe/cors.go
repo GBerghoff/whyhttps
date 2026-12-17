@@ -123,14 +123,15 @@ func evaluateCORS(stage *diag.CORSStage, credentialsRequested bool) {
 		return
 	}
 
-	if !methodAllowed(stage.RequestMethod, stage.AllowMethods, credentialsRequested) {
+	effectiveCreds := credentialsRequested || strings.EqualFold(stage.AllowCredentials, "true")
+	if !methodAllowed(stage.RequestMethod, stage.AllowMethods, effectiveCreds) {
 		stage.Status = diag.StatusFail
 		stage.FailureCode = "cors_method_not_allowed"
 		stage.FailureReason = "Requested method is not listed in Access-Control-Allow-Methods."
 		return
 	}
 
-	if !headersAllowed(stage.RequestHeaders, stage.AllowHeaders, credentialsRequested) {
+	if !headersAllowed(stage.RequestHeaders, stage.AllowHeaders, effectiveCreds) {
 		stage.Status = diag.StatusFail
 		stage.FailureCode = "cors_header_not_allowed"
 		stage.FailureReason = "One or more requested headers are not permitted by Access-Control-Allow-Headers."

@@ -18,6 +18,7 @@ import (
 	xproxy "golang.org/x/net/proxy"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
@@ -78,7 +79,7 @@ func runDNS(ctx context.Context, t *target.Target, opts Options) *diag.DNSStage 
 		if err != nil {
 			stage.Status = diag.StatusFail
 			stage.ErrorKind = "dns_invalid_override"
-			stage.Error = fmt.Sprintf("invalid --resolve IP %q: %v", opts.ResolveIP, err)
+			stage.Error = fmt.Sprintf("invalid --resolve IP %q (pass an IPv4 or IPv6 literal, e.g. --resolve 10.0.1.5): %v", redact.SanitizeTerminal(opts.ResolveIP), err)
 			stage.DurationMs = elapsedMs(start)
 			return stage
 		}
@@ -316,7 +317,7 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 		}
 		stage.ConnectedIP = stage.IPv4.IP
 		stage.ConnectedFamily = "ipv4"
-		if !stage.IPv6.Reachable {
+		if !stage.IPv6.Reachable && shouldFlagIPv6Degradation(stage.IPv4.IP, stage.IPv6) {
 			stage.IPv6Fallback = true
 			if stage.IPv6.ErrorKind == "tcp_timeout" || stage.IPv6.ErrorKind == "tcp_unreachable" || stage.IPv6.ErrorKind == "tcp_refused" {
 				stage.IPv6Blackhole = true
@@ -679,6 +680,8 @@ func classifyDialError(err error) (string, string) {
 		return "tcp_timeout", err.Error()
 	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "actively refused"):
 		return "tcp_refused", err.Error()
+	case isLocalAddrFamilyUnavailable(lower):
+		return "ipv6_unavailable_local", err.Error()
 	case strings.Contains(lower, "unreachable"):
 		return "tcp_unreachable", err.Error()
 	case strings.Contains(lower, "reset by peer") || strings.Contains(lower, "forcibly closed"):
@@ -686,6 +689,28 @@ func classifyDialError(err error) (string, string) {
 	default:
 		return "tcp_connect_failed", err.Error()
 	}
+}
+
+func isLocalAddrFamilyUnavailable(lowerErr string) bool {
+	return strings.Contains(lowerErr, "network is unreachable") ||
+		strings.Contains(lowerErr, "cannot assign requested address") ||
+		strings.Contains(lowerErr, "address family not supported") ||
+		strings.Contains(lowerErr, "protocol not available")
+}
+
+func shouldFlagIPv6Degradation(v4IP string, v6 *diag.FamilyProbe) bool {
+	if v6 == nil || v6.ErrorKind == "ipv6_unavailable_local" {
+		return false
+	}
+	// Local dev servers often bind 127.0.0.1 without [::1]; an immediate loopback RST is not a DNS AAAA blackhole.
+	if v6.ErrorKind == "tcp_refused" {
+		if a4, err := netip.ParseAddr(v4IP); err == nil && a4.IsLoopback() {
+			if a6, err := netip.ParseAddr(v6.IP); err == nil && a6.IsLoopback() {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func collectIPHints(v4, v6 []string) []string {

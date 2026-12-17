@@ -59,9 +59,10 @@ func ParseWithStartTLS(raw, sniOverride, startTLSOverride string) (*Target, erro
 	if trimmed == "" {
 		return nil, errors.New("target URL or host cannot be empty")
 	}
+	safeRaw := redactRawTarget(trimmed)
 	for _, r := range trimmed {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return nil, fmt.Errorf("target %q contains whitespace or control characters", raw)
+			return nil, fmt.Errorf("target %q contains whitespace or control characters", safeRaw)
 		}
 	}
 
@@ -77,12 +78,12 @@ func ParseWithStartTLS(raw, sniOverride, startTLSOverride string) (*Target, erro
 
 	u, err := url.Parse(normalized)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target URL %q: %w", raw, err)
+		return nil, fmt.Errorf("invalid target URL %q", safeRaw)
 	}
 
 	scheme := normalizeScheme(u.Scheme)
 	if !isSupportedScheme(scheme) {
-		return nil, fmt.Errorf("unsupported URL scheme %q (expected http, https, smtp, imap, or postgres)", u.Scheme)
+		return nil, fmt.Errorf("unsupported URL scheme %q (expected http, https, smtp, imap, postgres, or postgresql)", redact.SanitizeTerminal(u.Scheme))
 	}
 
 	var startTLS string
@@ -102,14 +103,14 @@ func ParseWithStartTLS(raw, sniOverride, startTLSOverride string) (*Target, erro
 
 	host := unescapeZoneHost(u.Hostname())
 	if host == "" {
-		return nil, fmt.Errorf("target %q is missing a host", raw)
+		return nil, fmt.Errorf("target %q is missing a host", safeRaw)
 	}
 
 	port := u.Port()
 	if port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
-			return nil, fmt.Errorf("invalid port %q in target %q (must be 1-65535)", port, raw)
+			return nil, fmt.Errorf("invalid port %q in target %q (must be 1-65535)", redact.SanitizeTerminal(port), safeRaw)
 		}
 	} else {
 		port = defaultPortForScheme(scheme)
@@ -153,7 +154,7 @@ func ParseWithStartTLS(raw, sniOverride, startTLSOverride string) (*Target, erro
 	redactedURL, _ := redact.URL(fullURL)
 
 	return &Target{
-		Raw:           raw,
+		Raw:           safeRaw,
 		URL:           fullURL,
 		RedactedURL:   redactedURL,
 		Scheme:        scheme,
@@ -255,7 +256,7 @@ func normalizeInput(s string) (string, bool, error) {
 		s = escapeBracketZoneInURL(s)
 		closeIdx := strings.IndexByte(s, ']')
 		if closeIdx < 0 {
-			return "", false, fmt.Errorf("unclosed IPv6 bracket in %q", s)
+			return "", false, fmt.Errorf("unclosed IPv6 bracket in %q", redactRawTarget(s))
 		}
 		after := s[closeIdx+1:]
 		scheme := "https://"
@@ -319,4 +320,9 @@ func unescapeZoneHost(host string) string {
 		return host
 	}
 	return strings.ReplaceAll(host, "%25", "%")
+}
+
+func redactRawTarget(raw string) string {
+	redacted, _ := redact.URL(redact.SanitizeTerminal(raw))
+	return redacted
 }

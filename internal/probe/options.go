@@ -19,28 +19,29 @@ type Resolver interface {
 
 // Options configures a diagnostic run. Zero values use safe defaults.
 type Options struct {
-	Timeout         time.Duration
-	Method          string
-	Headers         []string
-	Origin          string
-	CORSMethod      string
-	CORSHeaders     []string
-	CORSCredentials bool
-	MaxRedirects    int
-	NoRedirects     bool
-	CACertFile      string
-	ClientCertFile  string
-	ClientKeyFile   string
-	SNI             string
-	ResolveIP       string
-	WarnDays        int
-	IPv4Only        bool
-	IPv6Only        bool
-	ProxyURL        string
-	NoProxy         bool
-	CheckOCSP       bool
-	CheckHTTP3      bool
-	StartTLS        string
+	Timeout           time.Duration
+	Method            string
+	Headers           []string
+	Origin            string
+	CORSMethod        string
+	CORSHeaders       []string
+	CORSCredentials   bool
+	MaxRedirects      int
+	NoRedirects       bool
+	CACertFile        string
+	ClientCertFile    string
+	ClientKeyFile     string
+	SNI               string
+	ResolveIP         string
+	WarnDays          int
+	DisableExpiryWarn bool
+	IPv4Only          bool
+	IPv6Only          bool
+	ProxyURL          string
+	NoProxy           bool
+	CheckOCSP         bool
+	CheckHTTP3        bool
+	StartTLS          string
 
 	// Injectable dependencies for offline testing.
 	LookupEnv     func(string) string

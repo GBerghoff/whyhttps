@@ -716,10 +716,9 @@ func dialAndInspectRedirectTLS(
 
 	rawConn, err := dialRedirectRaw(ctx, addr, dialAddr, proxy, opts)
 	if err != nil {
-		stage.Status = diag.StatusFail
-		stage.ErrorKind, stage.Error = classifyDialError(err)
-		stage.DurationMs = elapsedMs(start)
-		return nil, stage, nil, err
+		// Return nil TLSStage on raw TCP/DNS dial failure so RunHTTP reports a redirect
+		// connection error instead of misclassifying TCP/DNS failure as a TLS handshake error.
+		return nil, nil, nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)

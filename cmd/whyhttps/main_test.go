@@ -410,3 +410,119 @@ func TestExecuteInProcessUXAndCoverage(t *testing.T) {
 		t.Fatalf("in-process batch exit=%d, out=%s", code, batchOut)
 	}
 }
+
+func TestColdAuditRegressions(t *testing.T) {
+	shortCertPort, shortCertRoot, stopShortCert := startCLITestPKIServer(t, false, 5)
+	defer stopShortCert()
+
+	// 1. target.raw redaction in valid & invalid targets.
+	code, jsonOut, _ := runInProcess(t, "https://alice:topsecret@127.0.0.1:"+shortCertPort+"/v1?token=tok999", "--cacert", shortCertRoot, "--no-proxy", "--json")
+	if code != diag.ExitWarn {
+		t.Fatalf("expected warn exit=1, got %d\n%s", code, jsonOut)
+	}
+	for _, secret := range []string{"alice", "topsecret", "tok999"} {
+		if strings.Contains(jsonOut, secret) {
+			t.Fatalf("secret %q leaked in JSON output:\n%s", secret, jsonOut)
+		}
+	}
+
+	code, badJSON, badErr := runInProcess(t, "https://alice:topsecret@127.0.0.1:99999?token=tok999", "--json")
+	if code != diag.ExitUsage {
+		t.Fatalf("expected usage exit=2, got %d", code)
+	}
+	for _, secret := range []string{"alice", "topsecret", "tok999"} {
+		if strings.Contains(badJSON, secret) || strings.Contains(badErr, secret) {
+			t.Fatalf("secret %q leaked on invalid target:\nstdout=%s\nstderr=%s", secret, badJSON, badErr)
+		}
+	}
+
+	// 2. --warn-days 0 disables expiry warning for short-lived certs.
+	code, zeroWarnOut, _ := runInProcess(t, "https://127.0.0.1:"+shortCertPort, "--cacert", shortCertRoot, "--no-proxy", "--warn-days", "0", "--short", "--no-color")
+	if code != diag.ExitOK {
+		t.Fatalf("--warn-days 0 exit=%d, want 0:\n%s", code, zeroWarnOut)
+	}
+
+	// 3. --compare --short prints compact diff lines, and saved CompareReport is rejected as single-target snapshot.
+	okPort, okRoot, stopOK := startCLITestPKIServer(t, false, 90)
+	defer stopOK()
+	cmpSnap := filepath.Join(t.TempDir(), "compare-diff.json")
+	code, cmpShort, _ := runInProcess(t, "https://127.0.0.1:"+okPort, "--compare", "https://127.0.0.1:"+shortCertPort, "--cacert", okRoot, "--no-proxy", "--short", "--no-color", "-o", cmpSnap)
+	if code != diag.ExitTLS && code != diag.ExitWarn {
+		t.Fatalf("--compare --short unexpected exit=%d:\n%s", code, cmpShort)
+	}
+	if !strings.Contains(cmpShort, "primary:") || !strings.Contains(cmpShort, "diff:") {
+		t.Fatalf("--compare --short output unexpected:\n%s", cmpShort)
+	}
+	code, _, _ = runInProcess(t, cmpSnap, "--json")
+	if code != diag.ExitUsage {
+		t.Fatalf("loading CompareReport as single-target snapshot should exit 2, got %d", code)
+	}
+
+	// 4. CORS preflight failure takes precedence over unauthenticated 401/405 HTTP 4xx,
+	// Cookie header enables credentialed CORS check, POST 302 rewrites to GET with warning,
+	// and 403 body preview is surfaced in JSON.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/graphql":
+				if r.Method == http.MethodOptions {
+					w.Header().Set("Access-Control-Allow-Origin", "https://app.example")
+					w.Header().Set("Access-Control-Allow-Methods", "POST")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"missing token"}`)
+			case "/redirect-post":
+				if r.Method == http.MethodPost {
+					http.Redirect(w, r, "/landed", http.StatusFound)
+					return
+				}
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			case "/landed":
+				if r.Method != http.MethodGet {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "ok")
+			default:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"Missing Authentication Token"}`)
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+	_, hp, _ := net.SplitHostPort(ln.Addr().String())
+
+	// Missing Content-Type in Allow-Headers + 401 on POST -> should report ExitCORS (7), not ExitHTTP (6)!
+	code, corsOut, _ := runInProcess(t, "http://127.0.0.1:"+hp+"/graphql", "--origin", "https://app.example", "--cors-method", "POST", "--cors-headers", "Authorization, Content-Type", "--no-proxy", "--short", "--no-color")
+	if code != diag.ExitCORS || !strings.Contains(corsOut, "cors_header_not_allowed") {
+		t.Fatalf("expected ExitCORS=7 cors_header_not_allowed, got code=%d:\n%s", code, corsOut)
+	}
+
+	// Cookie header triggers credentialed CORS requirement (cors_missing_acac).
+	code, cookieCorsOut, _ := runInProcess(t, "http://127.0.0.1:"+hp+"/graphql", "--origin", "https://app.example", "--cors-method", "POST", "-H", "Cookie: sid=secret", "--no-proxy", "--short", "--no-color")
+	if code != diag.ExitCORS || !strings.Contains(cookieCorsOut, "cors_missing_acac") {
+		t.Fatalf("expected ExitCORS=7 cors_missing_acac, got code=%d:\n%s", code, cookieCorsOut)
+	}
+
+	// POST 302 redirect rewrites to GET, lands 200 OK, emits post_redirect_to_get warning (exit=1), and shows final URL in --short.
+	code, postRedirOut, _ := runInProcess(t, "http://127.0.0.1:"+hp+"/redirect-post", "-X", "POST", "--no-proxy", "--short", "--no-color")
+	if code != diag.ExitWarn || !strings.Contains(postRedirOut, "post_redirect_to_get") || !strings.Contains(postRedirOut, "final:") {
+		t.Fatalf("POST 302 redirect unexpected: code=%d\n%s", code, postRedirOut)
+	}
+
+	// 403 JSON error includes response_preview.
+	code, previewJSON, _ := runInProcess(t, "http://127.0.0.1:"+hp+"/denied", "--no-proxy", "--json")
+	if code != diag.ExitHTTP || !strings.Contains(previewJSON, "Missing Authentication Token") {
+		t.Fatalf("expected 403 response_preview in JSON: code=%d\n%s", code, previewJSON)
+	}
+}

@@ -53,11 +53,20 @@ func Synthesize(r *Report) {
 		applyTLSFailure(r)
 		return
 	}
-	if r.Stages.HTTP != nil && r.Stages.HTTP.Status == StatusFail {
+	corsFailed := r.Stages.CORS != nil && r.Stages.CORS.Enabled && r.Stages.CORS.Status == StatusFail
+	httpFailed := r.Stages.HTTP != nil && r.Stages.HTTP.Status == StatusFail
+	if corsFailed && httpFailed && r.Stages.HTTP.ErrorKind == "http_status_error" &&
+		r.Stages.HTTP.StatusCode >= 400 && r.Stages.HTTP.StatusCode < 500 {
+		// Unauthenticated/bodyless HTTP probes on POST/GraphQL APIs often return 400/401/405;
+		// report the explicitly requested CORS preflight failure instead of masking it.
+		applyCORSFailure(r)
+		return
+	}
+	if httpFailed {
 		applyHTTPFailure(r)
 		return
 	}
-	if r.Stages.CORS != nil && r.Stages.CORS.Enabled && r.Stages.CORS.Status == StatusFail {
+	if corsFailed {
 		applyCORSFailure(r)
 		return
 	}
@@ -227,7 +236,7 @@ func collectTLSWarnings(r *Report, warnDays int) {
 			Message: fmt.Sprintf("Corporate TLS inspection proxy detected (%s: %s). OS/browser trusts this CA, but Node (NODE_EXTRA_CA_CERTS), Python (REQUESTS_CA_BUNDLE), curl/Go (SSL_CERT_FILE), Docker, and WSL may reject it.", tls.CorporateMITM.Vendor, tls.CorporateMITM.Issuer),
 		})
 	}
-	if len(tls.Certificates) > 0 {
+	if !r.DisableExpiryWarn && len(tls.Certificates) > 0 {
 		leaf := tls.Certificates[0]
 		if leaf.DaysRemaining >= 0 && leaf.DaysRemaining <= warnDays {
 			r.Warnings = append(r.Warnings, Warning{
@@ -315,6 +324,13 @@ func collectHTTPWarnings(r *Report) {
 			Code:    "auth_stripped_on_redirect",
 			Stage:   "http",
 			Message: "Redirect crossed origins; standard HTTP clients strip Authorization/Cookie headers across origins.",
+		})
+	}
+	if h.PostRedirectedToGet {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "post_redirect_to_get",
+			Stage:   "http",
+			Message: "POST request hit a 301/302/303 redirect; standard HTTP clients rewrite POST to GET and drop the request body.",
 		})
 	}
 }
@@ -675,8 +691,22 @@ func warnRemediation(code string, r *Report) string {
 		return fmt.Sprintf("Allow UDP port %s in firewalls, VPNs, or NAT rules for HTTP/3, or ignore if falling back to TCP HTTPS is expected.", r.Target.Port)
 	case "http3_unreachable":
 		return "Verify the endpoint supports QUIC/HTTP/3 (ALPN h3) on UDP and presents a valid TLS certificate chain."
+	case "post_redirect_to_get":
+		return "Point POST requests directly at the destination URL, or change the server redirect status to 307/308 to preserve POST."
+	case "dns_local_address":
+		return "Verify split-horizon DNS, VPN resolver settings, or /etc/hosts if you expected a public IP address."
+	case "runtime_ca_env_mismatch":
+		return "Set SSL_CERT_FILE (or pass --cacert) to match your runtime CA variable so all CLI tools and runtimes share the same root bundle."
+	case "tls_deprecated_version":
+		return "Enable TLS 1.2 and TLS 1.3 on the server and disable TLS 1.0/1.1."
+	case "duplicate_cert", "unrelated_cert":
+		return "Clean up the server's TLS certificate bundle so it contains only the leaf certificate followed by its issuing intermediate(s)."
+	case "mtls_optional_requested":
+		return "Pass --cert and --key if the endpoint expects client certificate authentication on protected routes."
+	case "ocsp_unreachable", "ocsp_unknown", "ocsp_issuer_unavailable":
+		return "Check outbound connectivity to the CA's OCSP/CRL responder, or enable OCSP stapling on the server."
 	default:
-		return "Review the warnings listed above."
+		return "Inspect stage details with --json for full warning context."
 	}
 }
 
@@ -727,7 +757,11 @@ func displayCertName(c CertInfo) string {
 
 func isLocalHostname(h string) bool {
 	lower := strings.ToLower(strings.TrimSuffix(h, "."))
-	return lower == "localhost" || strings.HasSuffix(lower, ".localhost")
+	switch lower {
+	case "localhost", "host.docker.internal", "gateway.docker.internal":
+		return true
+	}
+	return strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local")
 }
 
 func containsHeaderToken(val, token string) bool {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
 	"github.com/GBerghoff/whyhttps/internal/probe"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/render"
 	"github.com/GBerghoff/whyhttps/internal/ui"
 )
@@ -197,7 +198,8 @@ func (m Model) renderContent() string {
 	if m.showHelp {
 		body = m.renderHelp()
 	} else if m.probing && m.primary == nil {
-		body = fmt.Sprintf("Probing %s ...", m.primaryTarget)
+		safePrimary, _ := redact.URL(redact.SanitizeTerminal(m.primaryTarget))
+		body = fmt.Sprintf("Probing %s ...", safePrimary)
 	} else {
 		body = m.renderActiveTab()
 	}
@@ -222,7 +224,7 @@ func (m Model) renderHeader() string {
 		}
 	}
 
-	targetDisplay := m.primaryTarget
+	targetDisplay, _ := redact.URL(redact.SanitizeTerminal(m.primaryTarget))
 	if m.primary != nil && m.primary.Target.URL != "" {
 		targetDisplay = m.primary.Target.URL
 	}
@@ -463,7 +465,11 @@ func (m Model) renderHTTPCORSDetail() string {
 	if c := m.primary.Stages.CORS; c != nil && c.Enabled {
 		b.WriteString("\nCORS PREFLIGHT\n")
 		fmt.Fprintf(&b, "Passed: %v (HTTP %d)\n", c.Passed, c.StatusCode)
-		fmt.Fprintf(&b, "Origin: %s | Method: %s | Credentials: %v\n", c.Origin, c.RequestMethod, c.Credentials)
+		if c.Credentials {
+			fmt.Fprintf(&b, "Origin: %s | Method: %s | Credentials: true\n", c.Origin, c.RequestMethod)
+		} else {
+			fmt.Fprintf(&b, "Origin: %s | Method: %s\n", c.Origin, c.RequestMethod)
+		}
 		fmt.Fprintf(&b, "Access-Control-Allow-Origin: %q\n", c.AllowOrigin)
 		fmt.Fprintf(&b, "Access-Control-Allow-Methods: %q\n", c.AllowMethods)
 		fmt.Fprintf(&b, "Access-Control-Allow-Headers: %q\n", c.AllowHeaders)

@@ -1,4 +1,4 @@
-// Package render formats diagnostic reports for CLI, short, and JSON consumers.
+// Package render formats diagnostic reports for CLI, short, Markdown, and JSON consumers.
 package render
 
 import (
@@ -338,6 +338,11 @@ func renderHTTPStage(b *strings.Builder, h *diag.HTTPStage, th ui.Theme) {
 	}
 	if h.StatusCode > 0 {
 		fmt.Fprintf(b, "      response: %s (%s) | %d bytes | %s\n", h.HTTPStatus, h.Protocol, h.BodyBytes, h.FinalURL)
+		if len(h.Hops) == 0 && h.StatusCode >= 300 && h.StatusCode < 400 {
+			if loc := h.Headers["Location"]; loc != "" {
+				fmt.Fprintf(b, "      location: %s\n", loc)
+			}
+		}
 	}
 	if h.WAFDetected {
 		fmt.Fprintf(b, "      waf: %s bot/WAF block or challenge detected\n", h.WAFVendor)
@@ -402,7 +407,11 @@ func renderHTTP3Stage(b *strings.Builder, h3 *diag.HTTP3Stage, th ui.Theme) {
 func renderCORSStage(b *strings.Builder, c *diag.CORSStage, th ui.Theme) {
 	mark := statusMark(c.Status, th)
 	fmt.Fprintf(b, "  %s cors preflight (%.1f ms)\n", mark, c.DurationMs)
-	fmt.Fprintf(b, "      request: OPTIONS origin=%s method=%s credentials=%v\n", c.Origin, c.RequestMethod, c.Credentials)
+	if c.Credentials {
+		fmt.Fprintf(b, "      request: OPTIONS origin=%s method=%s credentials=true\n", c.Origin, c.RequestMethod)
+	} else {
+		fmt.Fprintf(b, "      request: OPTIONS origin=%s method=%s\n", c.Origin, c.RequestMethod)
+	}
 	if len(c.RequestHeaders) > 0 {
 		fmt.Fprintf(b, "      request headers: %s\n", strings.Join(c.RequestHeaders, ", "))
 	}

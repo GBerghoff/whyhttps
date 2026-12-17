@@ -2,10 +2,12 @@ package probe
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
+	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
@@ -16,9 +18,10 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 
 	t, err := target.ParseWithStartTLS(rawTarget, opts.SNI, opts.StartTLS)
 	if err != nil {
+		safeRaw, _ := redact.URL(redact.SanitizeTerminal(strings.TrimSpace(rawTarget)))
 		rep := &diag.Report{
 			SchemaVersion: diag.SchemaVersion,
-			Target:        diag.TargetSummary{Raw: rawTarget},
+			Target:        diag.TargetSummary{Raw: safeRaw},
 			Verdict:       diag.VerdictFail,
 			ExitCode:      diag.ExitUsage,
 			RootCauseCode: "invalid_target",
@@ -35,8 +38,9 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	}
 
 	rep := &diag.Report{
-		SchemaVersion: diag.SchemaVersion,
-		WarnDays:      opts.WarnDays,
+		SchemaVersion:     diag.SchemaVersion,
+		WarnDays:          opts.WarnDays,
+		DisableExpiryWarn: opts.DisableExpiryWarn,
 		Target: diag.TargetSummary{
 			Raw:           t.Raw,
 			URL:           t.RedactedURL,

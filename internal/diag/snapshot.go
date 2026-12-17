@@ -52,8 +52,8 @@ func LoadSnapshot(targetArg string) (*Report, bool, error) {
 	if err := json.Unmarshal(data, &rep); err != nil {
 		return nil, true, fmt.Errorf("invalid JSON snapshot %q: %w", trimmed, err)
 	}
-	if rep.SchemaVersion == "" && rep.Verdict == "" && rep.Target.Raw == "" && rep.Target.URL == "" {
-		return nil, true, fmt.Errorf("file %q does not contain a whyhttps diagnostic report", trimmed)
+	if rep.Verdict == "" && rep.RootCauseCode == "" && rep.Target.Host == "" && rep.Target.URL == "" {
+		return nil, true, fmt.Errorf("file %q does not contain a single-target whyhttps diagnostic report", trimmed)
 	}
 	if rep.Warnings == nil {
 		rep.Warnings = []Warning{}
