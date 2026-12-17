@@ -21,11 +21,32 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
-// TCPTarget captures the concrete dialed endpoint for downstream TLS and HTTP probes.
+// TCPTarget captures the concrete dialed endpoint and optional pre-dialed connection for reuse.
 type TCPTarget struct {
-	ConnectAddr string
-	ViaProxy    bool
-	Proxy       *ProxyDecision
+	ConnectAddr   string
+	ViaProxy      bool
+	Proxy         *ProxyDecision
+	mu            sync.Mutex
+	preDialedConn net.Conn
+}
+
+// TakeConn transfers ownership of the pre-dialed connection, returning nil if already taken.
+func (t *TCPTarget) TakeConn() net.Conn {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	c := t.preDialedConn
+	t.preDialedConn = nil
+	return c
+}
+
+// Close closes any unconsumed pre-dialed connection.
+func (t *TCPTarget) Close() {
+	if c := t.TakeConn(); c != nil {
+		_ = c.Close()
+	}
 }
 
 // RunDNSAndTCP resolves target DNS (or proxy DNS) and checks IPv4/IPv6 TCP reachability.
@@ -171,6 +192,7 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 		family string
 		probe  *diag.FamilyProbe
 		addr   string
+		conn   net.Conn
 	}
 
 	probeFamily := func(probeCtx context.Context, family, network, ip string) probeOutcome {
@@ -192,10 +214,10 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 				},
 			}
 		}
-		_ = conn.Close()
 		return probeOutcome{
 			family: family,
 			addr:   addr,
+			conn:   conn,
 			probe: &diag.FamilyProbe{
 				IP:         ip,
 				Reachable:  true,
@@ -218,7 +240,7 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 		}
 		stage.ConnectedIP = out.probe.IP
 		stage.ConnectedFamily = "ipv4"
-		return stage, &TCPTarget{ConnectAddr: out.addr}
+		return stage, &TCPTarget{ConnectAddr: out.addr, preDialedConn: out.conn}
 	}
 
 	if hasV6 && !hasV4 {
@@ -235,7 +257,7 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 		}
 		stage.ConnectedIP = out.probe.IP
 		stage.ConnectedFamily = "ipv6"
-		return stage, &TCPTarget{ConnectAddr: out.addr}
+		return stage, &TCPTarget{ConnectAddr: out.addr, preDialedConn: out.conn}
 	}
 
 	// Dual-stack Happy-Eyeballs probe: dial IPv4 and IPv6 concurrently.
@@ -273,21 +295,28 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 		second = <-ch
 	}
 
+	var v4Out, v6Out probeOutcome
 	if first.family == "ipv4" {
-		stage.IPv4 = first.probe
-		stage.IPv6 = second.probe
+		v4Out, v6Out = first, second
 	} else {
-		stage.IPv6 = first.probe
-		stage.IPv4 = second.probe
+		v6Out, v4Out = first, second
 	}
+	stage.IPv4 = v4Out.probe
+	stage.IPv6 = v6Out.probe
 	stage.DurationMs = elapsedMs(start)
 
 	if stage.IPv6.Reachable && (first.family == "ipv6" || !stage.IPv4.Reachable) {
+		if v4Out.conn != nil {
+			_ = v4Out.conn.Close()
+		}
 		stage.ConnectedIP = stage.IPv6.IP
 		stage.ConnectedFamily = "ipv6"
-		return stage, &TCPTarget{ConnectAddr: net.JoinHostPort(stage.IPv6.IP, t.Port)}
+		return stage, &TCPTarget{ConnectAddr: net.JoinHostPort(stage.IPv6.IP, t.Port), preDialedConn: v6Out.conn}
 	}
 	if stage.IPv4.Reachable {
+		if v6Out.conn != nil {
+			_ = v6Out.conn.Close()
+		}
 		stage.ConnectedIP = stage.IPv4.IP
 		stage.ConnectedFamily = "ipv4"
 		if !stage.IPv6.Reachable {
@@ -299,14 +328,23 @@ func runDirectTCP(ctx context.Context, t *target.Target, dnsStage *diag.DNSStage
 			// Both reachable; IPv4 won slightly faster (normal Happy Eyeballs, not a blackhole).
 			stage.ConnectedFamily = "ipv4"
 		}
-		return stage, &TCPTarget{ConnectAddr: net.JoinHostPort(stage.IPv4.IP, t.Port)}
+		return stage, &TCPTarget{ConnectAddr: net.JoinHostPort(stage.IPv4.IP, t.Port), preDialedConn: v4Out.conn}
 	}
 	if stage.IPv6.Reachable {
+		if v4Out.conn != nil {
+			_ = v4Out.conn.Close()
+		}
 		stage.ConnectedIP = stage.IPv6.IP
 		stage.ConnectedFamily = "ipv6"
-		return stage, &TCPTarget{ConnectAddr: net.JoinHostPort(stage.IPv6.IP, t.Port)}
+		return stage, &TCPTarget{ConnectAddr: net.JoinHostPort(stage.IPv6.IP, t.Port), preDialedConn: v6Out.conn}
 	}
 
+	if v4Out.conn != nil {
+		_ = v4Out.conn.Close()
+	}
+	if v6Out.conn != nil {
+		_ = v6Out.conn.Close()
+	}
 	stage.Status = diag.StatusFail
 	stage.ErrorKind = stage.IPv4.ErrorKind
 	stage.Error = stage.IPv4.Error
@@ -391,10 +429,9 @@ func runProxiedDNSAndTCP(ctx context.Context, t *target.Target, proxy *ProxyDeci
 			tcpStage.Error = err.Error()
 			return dnsStage, tcpStage, nil
 		}
-		_ = conn.Close()
 		tcpStage.ConnectedIP = proxyAddr
 		tcpStage.ConnectedFamily = proxy.ParsedURL.Scheme
-		return dnsStage, tcpStage, &TCPTarget{ConnectAddr: proxyAddr, ViaProxy: true, Proxy: proxy}
+		return dnsStage, tcpStage, &TCPTarget{ConnectAddr: proxyAddr, ViaProxy: true, Proxy: proxy, preDialedConn: conn}
 	}
 
 	if t.Scheme == "https" {
@@ -414,10 +451,9 @@ func runProxiedDNSAndTCP(ctx context.Context, t *target.Target, proxy *ProxyDeci
 			tcpStage.Error = err.Error()
 			return dnsStage, tcpStage, nil
 		}
-		_ = conn.Close()
 		tcpStage.ConnectedIP = proxyAddr
 		tcpStage.ConnectedFamily = "proxy"
-		return dnsStage, tcpStage, &TCPTarget{ConnectAddr: proxyAddr, ViaProxy: true, Proxy: proxy}
+		return dnsStage, tcpStage, &TCPTarget{ConnectAddr: proxyAddr, ViaProxy: true, Proxy: proxy, preDialedConn: conn}
 	}
 
 	// Plain HTTP through proxy does not use CONNECT; just verify TCP reachability to proxy.

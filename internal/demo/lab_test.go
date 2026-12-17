@@ -23,8 +23,8 @@ func TestDemoLabAllScenariosAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunAll: %v", err)
 	}
-	if len(showcase.Results) != 8 {
-		t.Fatalf("expected 8 scenario results, got %d", len(showcase.Results))
+	if len(showcase.Results) != 9 {
+		t.Fatalf("expected 9 scenario results, got %d", len(showcase.Results))
 	}
 	if showcase.Compare == nil || showcase.Compare.ExitCode != diag.ExitTLS {
 		t.Fatalf("unexpected Compare result: %+v", showcase.Compare)
@@ -42,6 +42,7 @@ func TestDemoLabAllScenariosAndCleanup(t *testing.T) {
 		"redirect-loop":        {diag.ExitHTTP, "redirect_loop"},
 		"bad-cors":             {diag.ExitCORS, "cors_wildcard_with_credentials"},
 		"ocsp-revoked":         {diag.ExitTLS, "cert_revoked"},
+		"corp-mitm":            {diag.ExitTLS, "corporate_mitm_untrusted"},
 	}
 
 	for _, res := range showcase.Results {

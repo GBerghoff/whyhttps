@@ -29,6 +29,7 @@ type tlsProbeSession struct {
 	clientCertSent      bool
 	acceptableCAs       []string
 	config              *tls.Config
+	preHandshakedConn   net.Conn
 }
 
 func (s *tlsProbeSession) snapshot() (requested bool, sent bool, cas []string) {
@@ -36,6 +37,46 @@ func (s *tlsProbeSession) snapshot() (requested bool, sent bool, cas []string) {
 	defer s.mu.Unlock()
 	casCopy := append([]string(nil), s.acceptableCAs...)
 	return s.clientCertRequested, s.clientCertSent, casCopy
+}
+
+func (s *tlsProbeSession) resetClientCertSpy() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clientCertRequested = false
+	s.clientCertSent = false
+	s.acceptableCAs = nil
+}
+
+func (s *tlsProbeSession) setPreHandshakedConn(c net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.preHandshakedConn = c
+}
+
+func (s *tlsProbeSession) hasPreHandshakedConn() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preHandshakedConn != nil
+}
+
+func (s *tlsProbeSession) takeConn() net.Conn {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.preHandshakedConn
+	s.preHandshakedConn = nil
+	return c
+}
+
+func (s *tlsProbeSession) Close() {
+	if c := s.takeConn(); c != nil {
+		_ = c.Close()
+	}
 }
 
 // RunTLS executes a diagnostic TLS handshake (preserving wire-order certificates),
@@ -109,14 +150,17 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 	dialCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	rawConn, err := dialRawForTarget(dialCtx, tcpTarget, t.HostPort, opts.DialContext)
-	if err != nil {
-		stage.Status = diag.StatusFail
-		stage.ErrorKind, stage.Error = classifyDialError(err)
-		stage.DurationMs = elapsedMs(start)
-		return stage, nil
+	rawConn := tcpTarget.TakeConn()
+	var err error
+	if rawConn == nil {
+		rawConn, err = dialRawForTarget(dialCtx, tcpTarget, t.HostPort, opts.DialContext)
+		if err != nil {
+			stage.Status = diag.StatusFail
+			stage.ErrorKind, stage.Error = classifyDialError(err)
+			stage.DurationMs = elapsedMs(start)
+			return stage, nil
+		}
 	}
-	defer func() { _ = rawConn.Close() }()
 
 	if deadline, ok := dialCtx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)
@@ -132,7 +176,46 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 	stage.ClientCertSent = sent
 	stage.AcceptableCAs = cas
 
+	// If server/middlebox reset the default PQ ClientHello, retry once with classical curves.
+	if handshakeErr != nil && shouldRetryClassicalCurves(handshakeErr, req, sent) {
+		_ = rawConn.Close()
+		retryCtx, retryCancel := context.WithTimeout(ctx, opts.Timeout)
+		retryConn, retryDialErr := dialRawForTarget(retryCtx, tcpTarget, t.HostPort, opts.DialContext)
+		if retryDialErr == nil {
+			if deadline, ok := retryCtx.Deadline(); ok {
+				_ = retryConn.SetDeadline(deadline)
+			}
+			classicalCurves := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
+			classicalCfg := session.config.Clone()
+			classicalCfg.CurvePreferences = classicalCurves
+			session.resetClientCertSpy()
+
+			retryTLS := tls.Client(retryConn, classicalCfg)
+			retryStart := time.Now()
+			retryErr := retryTLS.HandshakeContext(retryCtx)
+			retryCancel()
+
+			if retryErr == nil {
+				rawConn = retryConn
+				tlsConn = retryTLS
+				handshakeErr = nil
+				stage.DurationMs = elapsedMs(retryStart)
+				stage.PQFallback = true
+				session.config.CurvePreferences = classicalCurves
+				req, sent, cas = session.snapshot()
+				stage.ClientCertRequested = req
+				stage.ClientCertSent = sent
+				stage.AcceptableCAs = cas
+			} else {
+				_ = retryConn.Close()
+			}
+		} else {
+			retryCancel()
+		}
+	}
+
 	if handshakeErr != nil {
+		_ = rawConn.Close()
 		stage.Status = diag.StatusFail
 		stage.Error = handshakeErr.Error()
 		stage.ErrorKind = classifyTLSHandshakeError(handshakeErr, req, sent)
@@ -146,6 +229,7 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 	stage.OCSPStapled = len(state.OCSPResponse) > 0
 
 	if len(state.PeerCertificates) == 0 {
+		_ = tlsConn.Close()
 		stage.Status = diag.StatusFail
 		stage.ErrorKind = "tls_no_certificates"
 		stage.Error = "server presented no TLS certificates"
@@ -157,6 +241,18 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 	stage.PresentationIssues = AnalyzePresentation(state.PeerCertificates)
 
 	verifyTLSChain(t, state.PeerCertificates, rootPool, now, stage)
+	if detected, vendor, issuer := DetectCorporateMITM(state.PeerCertificates); detected {
+		trusted := stage.Verified
+		stage.CorporateMITM = &diag.CorporateMITMInfo{
+			Detected: true,
+			Vendor:   vendor,
+			Issuer:   issuer,
+			Trusted:  trusted,
+		}
+		if !trusted && (stage.ErrorKind == "untrusted_ca" || stage.ErrorKind == "self_signed_cert") {
+			stage.ErrorKind = "corporate_mitm_untrusted"
+		}
+	}
 	if opts.CheckOCSP {
 		ocspRes := checkOCSP(ctx, state.PeerCertificates, extraRoots, state.OCSPResponse, proxy, opts)
 		stage.OCSP = ocspRes
@@ -164,10 +260,35 @@ func RunTLS(ctx context.Context, t *target.Target, tcpTarget *TCPTarget, proxy *
 			stage.Status = diag.StatusFail
 			stage.Verified = false
 			stage.ErrorKind = "cert_revoked"
-			stage.Error = fmt.Sprintf("certificate revoked according to OCSP (%s)", ocspRes.ResponderURL)
+			source := "OCSP"
+			if strings.EqualFold(ocspRes.Method, "crl") {
+				source = "CRL"
+			}
+			stage.Error = fmt.Sprintf("certificate revoked according to %s (%s)", source, ocspRes.ResponderURL)
+			_ = tlsConn.Close()
+			return stage, session
 		}
 	}
+
+	// Keep the verified/inspected TLS connection open for RunHTTP to reuse on hop 0.
+	_ = tlsConn.SetDeadline(time.Time{})
+	session.setPreHandshakedConn(tlsConn)
 	return stage, session
+}
+
+func shouldRetryClassicalCurves(err error, clientCertRequested, clientCertSent bool) bool {
+	if err == nil || (clientCertRequested && !clientCertSent) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "first record does not look like a tls handshake") ||
+		strings.Contains(lower, "certificate required") ||
+		strings.Contains(lower, "bad certificate") {
+		return false
+	}
+	return strings.Contains(lower, "reset") ||
+		strings.Contains(lower, "forcibly closed") ||
+		strings.Contains(lower, "eof")
 }
 
 func dialRawForTarget(

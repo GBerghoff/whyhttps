@@ -98,9 +98,10 @@ type leafSpec struct {
 	ips        []net.IP
 	notBefore  time.Time
 	notAfter   time.Time
-	aiaURLs     []string
-	ocspServers []string
-	selfSigned  bool
+	aiaURLs       []string
+	ocspServers   []string
+	crlDistPoints []string
+	selfSigned    bool
 	signByRoot bool
 	extUsage   []x509.ExtKeyUsage
 }
@@ -144,6 +145,7 @@ func (p *testPKI) issueLeaf(t *testing.T, spec leafSpec) (*x509.Certificate, *ec
 		IPAddresses:           spec.ips,
 		IssuingCertificateURL: spec.aiaURLs,
 		OCSPServer:            spec.ocspServers,
+		CRLDistributionPoints: spec.crlDistPoints,
 	}
 
 	signerCert := p.IntermediateCert

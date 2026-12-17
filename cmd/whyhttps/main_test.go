@@ -300,7 +300,7 @@ func TestCLIDemoSubcommand(t *testing.T) {
 		Scenarios []any `json:"scenarios"`
 		Compare   any   `json:"compare"`
 	}
-	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil || len(parsed.Scenarios) != 8 || parsed.Compare == nil {
+	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil || len(parsed.Scenarios) != 9 || parsed.Compare == nil {
 		t.Fatalf("demo --json invalid shape: err=%v out=%s", err, jsonOut)
 	}
 

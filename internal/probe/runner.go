@@ -49,6 +49,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	rep.Stages.Env = envStage
 
 	dnsStage, tcpStage, tcpTarget := RunDNSAndTCP(ctx, t, proxy, opts)
+	defer tcpTarget.Close()
 	rep.Stages.DNS = dnsStage
 	rep.Stages.TCP = tcpStage
 	rep.TimingsMs.DNS = dnsStage.DurationMs
@@ -61,6 +62,7 @@ func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	}
 
 	tlsStage, tlsSession := RunTLS(ctx, t, tcpTarget, proxy, opts)
+	defer tlsSession.Close()
 	rep.Stages.TLS = tlsStage
 	rep.TimingsMs.TLS = tlsStage.DurationMs
 

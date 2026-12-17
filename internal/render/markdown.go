@@ -75,7 +75,14 @@ func RenderMarkdown(r *diag.Report) string {
 				detail += "; " + tls.ErrorKind
 			}
 			if tls.OCSP != nil && tls.OCSP.Checked {
-				detail += "; OCSP=" + tls.OCSP.Status
+				method := strings.ToUpper(tls.OCSP.Method)
+				if method == "" {
+					method = "OCSP"
+				}
+				detail += "; " + method + "=" + tls.OCSP.Status
+			}
+			if tls.CorporateMITM != nil && tls.CorporateMITM.Detected {
+				detail += fmt.Sprintf("; corporate MITM (%s, trusted=%v)", tls.CorporateMITM.Vendor, tls.CorporateMITM.Trusted)
 			}
 		}
 		fmt.Fprintf(&b, "| TLS | `%s` | %s |\n", tls.Status, mdCell(detail))
@@ -87,6 +94,9 @@ func RenderMarkdown(r *diag.Report) string {
 				detail = fmt.Sprintf("%s (%s)", h.HTTPStatus, h.Protocol)
 				if h.ProbedInsecure {
 					detail += " [probed insecure]"
+				}
+				if h.HTTP3Advertised {
+					detail += "; Alt-Svc h3 advertised"
 				}
 			} else if h.ErrorKind != "" {
 				detail = fmt.Sprintf("%s: %s", h.ErrorKind, h.Error)

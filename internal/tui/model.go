@@ -435,6 +435,12 @@ func (m Model) renderTLSDetail() string {
 			fmt.Fprintf(&b, "Acceptable client CAs: %s\n", strings.Join(t.AcceptableCAs, "; "))
 		}
 	}
+	if t.CorporateMITM != nil && t.CorporateMITM.Detected {
+		fmt.Fprintf(&b, "Corporate MITM: %s (%s, trusted=%v)\n", t.CorporateMITM.Vendor, t.CorporateMITM.Issuer, t.CorporateMITM.Trusted)
+	}
+	if t.PQFallback {
+		b.WriteString("PQ fallback: server reset ML-KEM ClientHello; fell back to classical curves\n")
+	}
 	if t.Error != "" {
 		fmt.Fprintf(&b, "Error (%s): %s\n", t.ErrorKind, t.Error)
 	}
@@ -459,7 +465,11 @@ func (m Model) renderTLSDetail() string {
 		}
 	}
 	if t.OCSP != nil {
-		fmt.Fprintf(&b, "\nOCSP revocation check (%s): %s\n", t.OCSP.ResponderURL, t.OCSP.Status)
+		method := strings.ToUpper(t.OCSP.Method)
+		if method == "" {
+			method = "OCSP"
+		}
+		fmt.Fprintf(&b, "\n%s revocation check (%s): %s\n", method, t.OCSP.ResponderURL, t.OCSP.Status)
 		if t.OCSP.RevocationReason != "" {
 			fmt.Fprintf(&b, "  Reason: %s\n", t.OCSP.RevocationReason)
 		}
@@ -483,6 +493,9 @@ func (m Model) renderHTTPCORSDetail() string {
 			}
 			fmt.Fprintf(&b, "Method: %s | Protocol: %s | Code: %d (%s)\n", h.Method, h.Protocol, h.StatusCode, h.HTTPStatus)
 			fmt.Fprintf(&b, "Final URL: %s\n", h.FinalURL)
+			if h.AltSvc != "" {
+				fmt.Fprintf(&b, "Alt-Svc: %s (http3_advertised=%v)\n", h.AltSvc, h.HTTP3Advertised)
+			}
 			for i, hop := range h.Hops {
 				fmt.Fprintf(&b, "  hop %d: %d %s -> %s\n", i+1, hop.StatusCode, hop.URL, hop.Location)
 			}

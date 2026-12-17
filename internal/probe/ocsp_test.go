@@ -2,7 +2,9 @@ package probe
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"math/big"
 	"net"
@@ -164,6 +166,63 @@ func TestLoopbackOCSPCheck(t *testing.T) {
 		rep := Run(context.Background(), "https://127.0.0.1:"+portTLS, opts)
 		if rep.ExitCode != diag.ExitWarn || rep.RootCauseCode != "ocsp_unreachable" {
 			t.Fatalf("got exit=%d code=%q (%s), want 1/ocsp_unreachable", rep.ExitCode, rep.RootCauseCode, rep.RootCause)
+		}
+	})
+
+	t.Run("CRL fallback when no OCSP responder returns good and revoked", func(t *testing.T) {
+		var revokedSerial *big.Int
+		crlPort, stopCRL := startHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			now := time.Now().UTC()
+			var entries []x509.RevocationListEntry
+			if revokedSerial != nil {
+				entries = append(entries, x509.RevocationListEntry{
+					SerialNumber:   revokedSerial,
+					RevocationTime: now.Add(-2 * time.Hour),
+					ReasonCode:     ocsp.Superseded,
+				})
+			}
+			der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+				Number:                    big.NewInt(1),
+				ThisUpdate:                now.Add(-time.Minute),
+				NextUpdate:                now.Add(24 * time.Hour),
+				RevokedCertificateEntries: entries,
+			}, pki.IntermediateCert, pki.IntermediateKey)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/pkix-crl")
+			_, _ = w.Write(der)
+		}))
+		defer stopCRL()
+
+		leaf, key, _, _ := pki.issueLeaf(t, leafSpec{
+			cn:            "127.0.0.1",
+			ips:           []net.IP{net.ParseIP("127.0.0.1")},
+			crlDistPoints: []string{"http://127.0.0.1:" + crlPort + "/test.crl"},
+		})
+		portTLS, stopTLS := startTLSServer(t, &tls.Config{
+			Certificates: []tls.Certificate{pki.tlsCert(t, leaf, key, pki.IntermediateCert)},
+		}, okHandler)
+		defer stopTLS()
+
+		opts := baseTestOpts(t, pki)
+		opts.CheckOCSP = true
+
+		// 1) Good CRL -> ExitOK
+		goodRep := Run(context.Background(), "https://127.0.0.1:"+portTLS, opts)
+		if goodRep.ExitCode != diag.ExitOK || goodRep.Stages.TLS.OCSP == nil || goodRep.Stages.TLS.OCSP.Method != "crl" || goodRep.Stages.TLS.OCSP.Status != "good" {
+			t.Fatalf("CRL good check failed: exit=%d ocsp=%+v", goodRep.ExitCode, goodRep.Stages.TLS.OCSP)
+		}
+
+		// 2) Revoked in CRL -> ExitTLS (5), cert_revoked
+		revokedSerial = leaf.SerialNumber
+		revRep := Run(context.Background(), "https://127.0.0.1:"+portTLS, opts)
+		if revRep.ExitCode != diag.ExitTLS || revRep.RootCauseCode != "cert_revoked" {
+			t.Fatalf("CRL revoked check: got exit=%d code=%q (%s), want 5/cert_revoked", revRep.ExitCode, revRep.RootCauseCode, revRep.RootCause)
+		}
+		if revRep.Stages.TLS.OCSP == nil || revRep.Stages.TLS.OCSP.Method != "crl" || revRep.Stages.TLS.OCSP.RevocationReason != "superseded" {
+			t.Fatalf("CRL revoked metadata mismatch: %+v", revRep.Stages.TLS.OCSP)
 		}
 	})
 }

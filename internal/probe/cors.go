@@ -42,6 +42,7 @@ func RunCORS(
 	}
 
 	client := buildDiagnosticHTTPClient(t, tcpTarget, proxy, tlsSession, opts)
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodOptions, t.URL, nil)
 	if err != nil {
 		stage.Status = diag.StatusFail

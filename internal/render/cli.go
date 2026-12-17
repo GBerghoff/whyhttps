@@ -272,8 +272,18 @@ func renderTLSStage(b *strings.Builder, tls *diag.TLSStage, th ui.Theme) {
 	for _, issue := range tls.PresentationIssues {
 		fmt.Fprintf(b, "      chain finding [%s]: %s\n", issue.Code, issue.Detail)
 	}
+	if tls.CorporateMITM != nil && tls.CorporateMITM.Detected {
+		fmt.Fprintf(b, "      corporate mitm: %s (issuer=%s, trusted=%v)\n", tls.CorporateMITM.Vendor, tls.CorporateMITM.Issuer, tls.CorporateMITM.Trusted)
+	}
+	if tls.PQFallback {
+		b.WriteString("      note: post-quantum TLS ClientHello reset; succeeded with classical curves\n")
+	}
 	if tls.OCSP != nil {
-		fmt.Fprintf(b, "      ocsp (%s): %s", tls.OCSP.ResponderURL, tls.OCSP.Status)
+		method := tls.OCSP.Method
+		if method == "" {
+			method = "ocsp"
+		}
+		fmt.Fprintf(b, "      %s (%s): %s", method, tls.OCSP.ResponderURL, tls.OCSP.Status)
 		if tls.OCSP.RevocationReason != "" {
 			fmt.Fprintf(b, " (%s)", tls.OCSP.RevocationReason)
 		}
@@ -309,6 +319,13 @@ func renderHTTPStage(b *strings.Builder, h *diag.HTTPStage, th ui.Theme) {
 	}
 	if h.StatusCode > 0 {
 		fmt.Fprintf(b, "      response: %s (%s) | %d bytes | %s\n", h.HTTPStatus, h.Protocol, h.BodyBytes, h.FinalURL)
+	}
+	if h.AltSvc != "" {
+		note := ""
+		if h.HTTP3Advertised {
+			note = " (HTTP/3 QUIC/UDP 443 advertised; CLI/SDKs use TCP)"
+		}
+		fmt.Fprintf(b, "      alt-svc: %s%s\n", h.AltSvc, note)
 	}
 	if h.Error != "" {
 		fmt.Fprintf(b, "      error: %s\n", h.Error)

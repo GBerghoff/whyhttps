@@ -16,7 +16,10 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/diag"
 )
 
-const maxOCSPRespBytes = 128 * 1024
+const (
+	maxOCSPRespBytes = 128 * 1024
+	maxCRLRespBytes  = 10 * 1024 * 1024
+)
 
 func checkOCSP(
 	ctx context.Context,
@@ -40,10 +43,13 @@ func checkOCSP(
 	}
 
 	if len(leaf.OCSPServer) == 0 {
+		if len(leaf.CRLDistributionPoints) > 0 {
+			return checkCRL(ctx, leaf, issuer, proxy, opts)
+		}
 		return &diag.OCSPResult{
 			Checked: false,
 			Status:  "skipped",
-			Error:   "leaf certificate contains no OCSP responder URL",
+			Error:   "leaf certificate contains no OCSP responder or CRL distribution point URL",
 		}
 	}
 
@@ -51,6 +57,7 @@ func checkOCSP(
 	if issuer == nil {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "skipped",
 			Error:        "issuer certificate not present in chain",
@@ -61,6 +68,7 @@ func checkOCSP(
 	if err != nil {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "error",
 			Error:        fmt.Sprintf("failed to build OCSP request: %v", err),
@@ -79,6 +87,7 @@ func checkOCSP(
 	if err != nil {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "error",
 			Error:        err.Error(),
@@ -91,6 +100,7 @@ func checkOCSP(
 	if err != nil {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "error",
 			Error:        err.Error(),
@@ -101,6 +111,7 @@ func checkOCSP(
 	if httpResp.StatusCode != http.StatusOK {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "error",
 			Error:        fmt.Sprintf("OCSP responder returned HTTP %d", httpResp.StatusCode),
@@ -111,6 +122,7 @@ func checkOCSP(
 	if err != nil {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "error",
 			Error:        err.Error(),
@@ -121,6 +133,7 @@ func checkOCSP(
 	if err != nil {
 		return &diag.OCSPResult{
 			Checked:      true,
+			Method:       "ocsp",
 			ResponderURL: responderURL,
 			Status:       "error",
 			Error:        fmt.Sprintf("invalid OCSP response: %v", err),
@@ -128,6 +141,93 @@ func checkOCSP(
 	}
 
 	return ocspRespToResult(parsed, responderURL, false)
+}
+
+func checkCRL(ctx context.Context, leaf, issuer *x509.Certificate, proxy *ProxyDecision, opts Options) *diag.OCSPResult {
+	crlURL := leaf.CRLDistributionPoints[0]
+	timeout := opts.Timeout
+	if timeout > 8*time.Second {
+		timeout = 8 * time.Second
+	}
+	crlCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := buildOCSPHTTPClient(proxy, opts, timeout)
+	req, err := http.NewRequestWithContext(crlCtx, http.MethodGet, crlURL, nil)
+	if err != nil {
+		return &diag.OCSPResult{Checked: true, Method: "crl", ResponderURL: crlURL, Status: "error", Error: err.Error()}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return &diag.OCSPResult{Checked: true, Method: "crl", ResponderURL: crlURL, Status: "error", Error: err.Error()}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return &diag.OCSPResult{
+			Checked:      true,
+			Method:       "crl",
+			ResponderURL: crlURL,
+			Status:       "error",
+			Error:        fmt.Sprintf("CRL endpoint returned HTTP %d", resp.StatusCode),
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCRLRespBytes))
+	if err != nil {
+		return &diag.OCSPResult{Checked: true, Method: "crl", ResponderURL: crlURL, Status: "error", Error: err.Error()}
+	}
+
+	crl, err := x509.ParseRevocationList(body)
+	if err != nil {
+		return &diag.OCSPResult{
+			Checked:      true,
+			Method:       "crl",
+			ResponderURL: crlURL,
+			Status:       "error",
+			Error:        fmt.Sprintf("invalid CRL: %v", err),
+		}
+	}
+
+	if issuer != nil {
+		if sigErr := crl.CheckSignatureFrom(issuer); sigErr != nil {
+			return &diag.OCSPResult{
+				Checked:      true,
+				Method:       "crl",
+				ResponderURL: crlURL,
+				Status:       "error",
+				Error:        fmt.Sprintf("CRL signature verification failed: %v", sigErr),
+			}
+		}
+	}
+
+	res := &diag.OCSPResult{
+		Checked:      true,
+		Method:       "crl",
+		ResponderURL: crlURL,
+		Status:       "good",
+	}
+	if !crl.ThisUpdate.IsZero() {
+		t := crl.ThisUpdate.UTC()
+		res.ThisUpdate = &t
+	}
+	if !crl.NextUpdate.IsZero() {
+		t := crl.NextUpdate.UTC()
+		res.NextUpdate = &t
+	}
+
+	for _, entry := range crl.RevokedCertificateEntries {
+		if entry.SerialNumber != nil && entry.SerialNumber.Cmp(leaf.SerialNumber) == 0 {
+			res.Status = "revoked"
+			if !entry.RevocationTime.IsZero() {
+				t := entry.RevocationTime.UTC()
+				res.RevokedAt = &t
+			}
+			res.RevocationReason = revocationReasonName(entry.ReasonCode)
+			return res
+		}
+	}
+	return res
 }
 
 func buildOCSPHTTPClient(proxy *ProxyDecision, opts Options, timeout time.Duration) *http.Client {
@@ -185,6 +285,7 @@ func findIssuerCert(leaf *x509.Certificate, chain []*x509.Certificate, extra []*
 func ocspRespToResult(resp *ocsp.Response, responderURL string, fromStaple bool) *diag.OCSPResult {
 	res := &diag.OCSPResult{
 		Checked:      true,
+		Method:       "ocsp",
 		ResponderURL: responderURL,
 		FromStaple:   fromStaple,
 	}

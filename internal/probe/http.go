@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/http2"
+
 	"github.com/GBerghoff/whyhttps/internal/diag"
 	"github.com/GBerghoff/whyhttps/internal/redact"
 	"github.com/GBerghoff/whyhttps/internal/target"
@@ -44,6 +46,7 @@ func RunHTTP(
 
 	reqHeaders, hasSensitiveAuth := parseRequestHeaders(opts.Headers)
 	client := buildDiagnosticHTTPClient(t, tcpTarget, proxy, tlsSession, opts)
+	defer client.CloseIdleConnections()
 
 	curURL := t.RawURL
 	seen := map[string]bool{curURL.String(): true}
@@ -205,6 +208,11 @@ func RunHTTP(
 	stage.Headers = redact.Headers(finalResp.Header)
 	stage.ContentType = finalResp.Header.Get("Content-Type")
 	stage.BodyBytes = totalRead
+	altSvc := strings.Join(finalResp.Header.Values("Alt-Svc"), ", ")
+	if altSvc != "" {
+		stage.AltSvc = altSvc
+		stage.HTTP3Advertised = advertisesHTTP3(altSvc)
+	}
 
 	if finalResp.StatusCode == http.StatusBadRequest && strings.EqualFold(curURL.Scheme, "http") {
 		if strings.Contains(strings.ToLower(string(bodySnippet)), "plain http request was sent to https port") {
@@ -264,15 +272,6 @@ func buildDiagnosticHTTPClient(
 		ForceAttemptHTTP2: true,
 	}
 
-	if proxy != nil && proxy.Active && proxy.ParsedURL != nil && !proxy.IsSOCKS5() {
-		proxyURL := proxy.ParsedURL
-		transport.Proxy = func(_ *http.Request) (*url.URL, error) {
-			return proxyURL, nil
-		}
-	} else {
-		transport.Proxy = nil
-	}
-
 	var tlsCfg *tls.Config
 	if tlsSession != nil && tlsSession.config != nil {
 		tlsCfg = tlsSession.config.Clone()
@@ -285,23 +284,78 @@ func buildDiagnosticHTTPClient(
 	}
 	transport.TLSClientConfig = tlsCfg
 
-	if proxy != nil && proxy.Active && proxy.IsSOCKS5() && tcpTarget != nil {
-		proxyAddr := tcpTarget.ConnectAddr
-		proxyDec := proxy
-		transport.DialContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
-			return dialSOCKS5(dCtx, proxyAddr, proxyDec, addr, opts.DialContext)
-		}
-	} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
+	if t.Scheme == "https" && tlsSession != nil && tlsSession.hasPreHandshakedConn() {
 		initialHostPort := t.HostPort
-		connectAddr := tcpTarget.ConnectAddr
-		transport.DialContext = func(dCtx context.Context, network, addr string) (net.Conn, error) {
+		transport.Proxy = nil
+		transport.DialTLSContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
 			if addr == initialHostPort {
-				return opts.DialContext(dCtx, network, connectAddr)
+				if reused := tlsSession.takeConn(); reused != nil {
+					return reused, nil
+				}
 			}
-			return opts.DialContext(dCtx, network, addr)
+			var rawConn net.Conn
+			var err error
+			if proxy != nil && proxy.Active {
+				proxyAddr := net.JoinHostPort(proxy.ParsedURL.Hostname(), defaultPortForProxy(proxy.ParsedURL))
+				if proxy.IsSOCKS5() {
+					rawConn, err = dialSOCKS5(dCtx, proxyAddr, proxy, addr, opts.DialContext)
+				} else {
+					rawConn, _, _, err = dialTunnel(dCtx, proxyAddr, proxy, addr, opts.DialContext)
+				}
+			} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" && addr == initialHostPort {
+				rawConn, err = opts.DialContext(dCtx, "tcp", tcpTarget.ConnectAddr)
+			} else {
+				rawConn, err = opts.DialContext(dCtx, "tcp", addr)
+			}
+			if err != nil {
+				return nil, err
+			}
+			cfg := tlsCfg.Clone()
+			if cfg.ServerName == "" && addr != initialHostPort {
+				host, _, splitErr := net.SplitHostPort(addr)
+				if splitErr == nil && net.ParseIP(host) == nil {
+					cfg.ServerName = host
+				}
+			}
+			tc := tls.Client(rawConn, cfg)
+			if err := tc.HandshakeContext(dCtx); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			return tc, nil
 		}
+		_ = http2.ConfigureTransport(transport)
 	} else {
-		transport.DialContext = opts.DialContext
+		if proxy != nil && proxy.Active && proxy.ParsedURL != nil && !proxy.IsSOCKS5() {
+			proxyURL := proxy.ParsedURL
+			transport.Proxy = func(_ *http.Request) (*url.URL, error) {
+				return proxyURL, nil
+			}
+		} else {
+			transport.Proxy = nil
+		}
+
+		if proxy != nil && proxy.Active && proxy.IsSOCKS5() && tcpTarget != nil {
+			proxyAddr := tcpTarget.ConnectAddr
+			proxyDec := proxy
+			transport.DialContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
+				return dialSOCKS5(dCtx, proxyAddr, proxyDec, addr, opts.DialContext)
+			}
+		} else if tcpTarget != nil && !tcpTarget.ViaProxy && tcpTarget.ConnectAddr != "" {
+			initialHostPort := t.HostPort
+			connectAddr := tcpTarget.ConnectAddr
+			transport.DialContext = func(dCtx context.Context, network, addr string) (net.Conn, error) {
+				if addr == initialHostPort {
+					if c := tcpTarget.TakeConn(); c != nil {
+						return c, nil
+					}
+					return opts.DialContext(dCtx, network, connectAddr)
+				}
+				return opts.DialContext(dCtx, network, addr)
+			}
+		} else {
+			transport.DialContext = opts.DialContext
+		}
 	}
 
 	return &http.Client{
@@ -398,4 +452,23 @@ func classifyHTTPError(err error) string {
 		return "http_timeout"
 	}
 	return "http_request_error"
+}
+
+func advertisesHTTP3(altSvc string) bool {
+	if strings.TrimSpace(altSvc) == "" || strings.EqualFold(strings.TrimSpace(altSvc), "clear") {
+		return false
+	}
+	for _, entry := range strings.Split(altSvc, ",") {
+		proto := strings.TrimSpace(entry)
+		if proto == "" {
+			continue
+		}
+		if eq := strings.IndexByte(proto, '='); eq > 0 {
+			alpn := strings.ToLower(strings.TrimSpace(proto[:eq]))
+			if alpn == "h3" || strings.HasPrefix(alpn, "h3-") {
+				return true
+			}
+		}
+	}
+	return false
 }

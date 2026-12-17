@@ -607,6 +607,60 @@ func (l *Lab) startScenarios() error {
 	ocspOpts := base
 	ocspOpts.CheckOCSP = true
 
+	// 9. corp-mitm (simulated untrusted Zscaler inspection proxy)
+	zscalerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	zscalerTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(901),
+		Subject:               pkix.Name{CommonName: "Zscaler Intermediate Root CA", Organization: []string{"Zscaler Inc."}},
+		NotBefore:             now.Add(-24 * time.Hour),
+		NotAfter:              now.Add(180 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	zscalerDER, err := x509.CreateCertificate(rand.Reader, zscalerTmpl, zscalerTmpl, &zscalerKey.PublicKey, zscalerKey)
+	if err != nil {
+		return err
+	}
+	zscalerCA, err := x509.ParseCertificate(zscalerDER)
+	if err != nil {
+		return err
+	}
+	mitmLeafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	mitmLeafTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(109),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             now.Add(-1 * time.Hour),
+		NotAfter:              now.Add(30 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              localDNS,
+		IPAddresses:           localIPs,
+	}
+	mitmLeafDER, err := x509.CreateCertificate(rand.Reader, mitmLeafTmpl, zscalerCA, &mitmLeafKey.PublicKey, zscalerKey)
+	if err != nil {
+		return err
+	}
+	mitmLeaf, err := x509.ParseCertificate(mitmLeafDER)
+	if err != nil {
+		return err
+	}
+	mitmPort, err := l.listenTLS(&tls.Config{
+		Certificates: []tls.Certificate{makeTLSCert(mitmLeaf, mitmLeafKey, zscalerCA)},
+	}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	if err != nil {
+		return err
+	}
+
 	l.scenarios = []Scenario{
 		{
 			Name:        "healthy",
@@ -658,6 +712,12 @@ func (l *Lab) startScenarios() error {
 			URL:         "https://127.0.0.1:" + revokedPort,
 			ExtraArgs:   []string{"--ocsp"},
 			Options:     ocspOpts,
+		},
+		{
+			Name:        "corp-mitm",
+			Description: "Intercepted by untrusted corporate TLS proxy CA (Zscaler)",
+			URL:         "https://127.0.0.1:" + mitmPort,
+			Options:     base,
 		},
 	}
 	return nil

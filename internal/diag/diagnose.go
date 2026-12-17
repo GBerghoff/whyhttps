@@ -198,6 +198,20 @@ func collectTLSWarnings(r *Report, warnDays int) {
 			Message: fmt.Sprintf("Server negotiated deprecated %s; modern clients require TLS 1.2 or TLS 1.3.", tls.Version),
 		})
 	}
+	if tls.PQFallback {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "tls_pq_intolerance",
+			Stage:   "tls",
+			Message: "Server or middlebox reset post-quantum TLS ClientHello (X25519MLKEM768) and only succeeded after falling back to classical curves.",
+		})
+	}
+	if tls.CorporateMITM != nil && tls.CorporateMITM.Detected && tls.CorporateMITM.Trusted {
+		r.Warnings = append(r.Warnings, Warning{
+			Code:    "corporate_mitm_detected",
+			Stage:   "tls",
+			Message: fmt.Sprintf("Corporate TLS inspection proxy detected (%s: %s). OS/browser trusts this CA, but Node (NODE_EXTRA_CA_CERTS), Python (REQUESTS_CA_BUNDLE), curl/Go (SSL_CERT_FILE), Docker, and WSL may reject it.", tls.CorporateMITM.Vendor, tls.CorporateMITM.Issuer),
+		})
+	}
 	if len(tls.Certificates) > 0 {
 		leaf := tls.Certificates[0]
 		if leaf.DaysRemaining >= 0 && leaf.DaysRemaining <= warnDays {
@@ -427,7 +441,11 @@ func applyTLSFailure(r *Report) {
 
 	case "cert_revoked":
 		var reason, revokedAt, responder string
+		source := "OCSP"
 		if tls.OCSP != nil {
+			if strings.EqualFold(tls.OCSP.Method, "crl") {
+				source = "CRL"
+			}
 			responder = tls.OCSP.ResponderURL
 			if tls.OCSP.RevocationReason != "" {
 				reason = " (" + tls.OCSP.RevocationReason + ")"
@@ -436,7 +454,7 @@ func applyTLSFailure(r *Report) {
 				revokedAt = " on " + tls.OCSP.RevokedAt.UTC().Format("2006-01-02")
 			}
 		}
-		r.RootCause = fmt.Sprintf("Server certificate was revoked according to OCSP (%s)%s%s.", responder, revokedAt, reason)
+		r.RootCause = fmt.Sprintf("Server certificate was revoked according to %s (%s)%s%s.", source, responder, revokedAt, reason)
 		r.Remediation = "Replace the revoked certificate with a newly issued certificate and rotate any compromised private keys."
 
 	case "cert_not_yet_valid":
@@ -464,6 +482,18 @@ func applyTLSFailure(r *Report) {
 	case "self_signed_cert":
 		r.RootCause = "Server presented a self-signed certificate that is not in the system trust store."
 		r.Remediation = "Use a publicly trusted or internal PKI certificate, or pass --cacert <root.pem> when testing."
+
+	case "corporate_mitm_untrusted":
+		vendor := "corporate TLS proxy"
+		issuer := ""
+		if tls.CorporateMITM != nil {
+			if tls.CorporateMITM.Vendor != "" {
+				vendor = tls.CorporateMITM.Vendor
+			}
+			issuer = tls.CorporateMITM.Issuer
+		}
+		r.RootCause = fmt.Sprintf("Traffic is intercepted by %s (%s), whose CA certificate is not trusted by this runtime.", vendor, issuer)
+		r.Remediation = "Export the corporate proxy root CA PEM and pass --cacert <corp-ca.pem>, or set SSL_CERT_FILE (Go/curl), NODE_EXTRA_CA_CERTS (Node), and REQUESTS_CA_BUNDLE (Python)."
 
 	case "untrusted_ca":
 		envHint := extraCAHint(r.Stages.Env)
@@ -560,6 +590,10 @@ func warnRemediation(code string, r *Report) string {
 		return "Add 'Vary: Origin' when dynamically reflecting Access-Control-Allow-Origin."
 	case "missing_ssl_cert_file", "missing_ssl_cert_dir":
 		return "Unset or fix SSL_CERT_FILE / SSL_CERT_DIR in your shell environment."
+	case "corporate_mitm_detected":
+		return "If CLI tools, Node, Python, Docker, or WSL fail on this host, configure NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, SSL_CERT_FILE, or --cacert with your corporate proxy CA PEM."
+	case "tls_pq_intolerance":
+		return "Update the server or firewall/TLS middlebox to support ML-KEM (X25519MLKEM768) ClientHello extensions."
 	default:
 		return "Review the warnings listed above."
 	}

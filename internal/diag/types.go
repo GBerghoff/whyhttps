@@ -173,15 +173,26 @@ type TLSStage struct {
 	AcceptableCAs       []string            `json:"acceptable_cas,omitempty"`
 	Certificates        []CertInfo          `json:"certificates,omitempty"`
 	PresentationIssues  []PresentationIssue `json:"presentation_issues,omitempty"`
+	CorporateMITM       *CorporateMITMInfo  `json:"corporate_mitm,omitempty"`
+	PQFallback          bool                `json:"pq_fallback,omitempty"`
 	OCSP                *OCSPResult         `json:"ocsp,omitempty"`
 	VerifyError         string              `json:"verify_error,omitempty"`
 	ErrorKind           string              `json:"error_kind,omitempty"`
 	Error               string              `json:"error,omitempty"`
 }
 
-// OCSPResult records an opt-in certificate revocation check via OCSP.
+// CorporateMITMInfo identifies an intercepting enterprise TLS inspection proxy certificate.
+type CorporateMITMInfo struct {
+	Detected bool   `json:"detected"`
+	Vendor   string `json:"vendor"`
+	Issuer   string `json:"issuer"`
+	Trusted  bool   `json:"trusted"`
+}
+
+// OCSPResult records an opt-in certificate revocation check via OCSP or CRL.
 type OCSPResult struct {
 	Checked          bool       `json:"checked"`
+	Method           string     `json:"method,omitempty"`
 	ResponderURL     string     `json:"responder_url,omitempty"`
 	Status           string     `json:"status"`
 	ProducedAt       *time.Time `json:"produced_at,omitempty"`
@@ -251,6 +262,8 @@ type HTTPStage struct {
 	Headers                map[string]string `json:"headers,omitempty"`
 	ContentType            string            `json:"content_type,omitempty"`
 	BodyBytes              int64             `json:"body_bytes,omitempty"`
+	AltSvc                 string            `json:"alt_svc,omitempty"`
+	HTTP3Advertised        bool              `json:"http3_advertised,omitempty"`
 	PlainHTTPOnHTTPSPort   bool              `json:"plain_http_on_https_port,omitempty"`
 	ErrorKind              string            `json:"error_kind,omitempty"`
 	Error                  string            `json:"error,omitempty"`
