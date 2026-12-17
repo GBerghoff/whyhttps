@@ -360,21 +360,21 @@ func formatSANPreview(sans []string, serverName string, limit int) string {
 	}
 	shown := make([]string, 0, limit)
 	lowerHost := strings.ToLower(strings.TrimSpace(serverName))
-	matchIdx := -1
+	var tailMatch string
 	if lowerHost != "" {
 		for i, san := range sans {
 			ls := strings.ToLower(san)
 			if ls == lowerHost || (strings.HasPrefix(ls, "*.") && strings.HasSuffix(lowerHost, ls[1:]) && !strings.Contains(strings.TrimSuffix(lowerHost, ls[1:]), ".")) {
-				matchIdx = i
+				if i >= limit {
+					tailMatch = san
+				}
 				break
 			}
 		}
 	}
-	if matchIdx >= limit {
-		for i := 0; i < limit-1; i++ {
-			shown = append(shown, sans[i])
-		}
-		shown = append(shown, sans[matchIdx])
+	if tailMatch != "" {
+		shown = append(shown, sans[:limit-1]...)
+		shown = append(shown, tailMatch)
 	} else {
 		shown = append(shown, sans[:limit]...)
 	}

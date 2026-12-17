@@ -53,15 +53,6 @@ func (s *tlsProbeSession) setPreHandshakedConn(c net.Conn) {
 	s.preHandshakedConn = c
 }
 
-func (s *tlsProbeSession) hasPreHandshakedConn() bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.preHandshakedConn != nil
-}
-
 func (s *tlsProbeSession) takeConn() net.Conn {
 	if s == nil {
 		return nil

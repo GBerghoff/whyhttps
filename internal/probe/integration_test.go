@@ -729,7 +729,7 @@ func TestLoopbackTCPProxyHTTPAndCORS(t *testing.T) {
 			uas := r.Header.Values("User-Agent")
 			if len(uas) != 1 {
 				w.WriteHeader(http.StatusBadRequest)
-				_, _ = fmt.Fprintf(w, "duplicate User-Agent headers: %v", uas)
+				_, _ = io.WriteString(w, "duplicate User-Agent headers")
 				return
 			}
 			if uas[0] == "AllowedClient/1.0" {
