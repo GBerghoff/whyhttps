@@ -27,9 +27,9 @@ func newDemoCmd(f *cliFlags) *cobra.Command {
 		Use:   "demo [scenario]",
 		Short: "Run 9 local loopback failure scenarios",
 		Long: `Starts temporary local HTTPS servers covering healthy TLS 1.3 + HTTP/2,
-healthy TLS 1.3 + HTTP/2, missing intermediate (with working AIA URL), expired cert,
-wrong SAN, mTLS, redirect loop, broken CORS preflight, OCSP revocation, and
-corporate TLS MITM interception.
+missing intermediate (with working AIA URL), expired cert, wrong SAN, mTLS,
+redirect loop, broken CORS preflight, OCSP revocation, and corporate TLS MITM
+interception.
 
 Modes:
   whyhttps demo                 Run all scenarios plus a compare and print verdicts

@@ -18,19 +18,21 @@ import (
 
 func bindUDPAndTCPOnSamePort(t *testing.T) (net.PacketConn, net.Listener, string) {
 	t.Helper()
-	for i := 0; i < 8; i++ {
-		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	// Bind TCP :0 first so the OS skips any Windows/Hyper-V excluded TCP port ranges,
+	// then bind UDP on the same port.
+	for i := 0; i < 32; i++ {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
-			t.Fatalf("ListenPacket udp4: %v", err)
+			t.Fatalf("Listen tcp4: %v", err)
 		}
-		_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
-		ln, tcpErr := net.Listen("tcp4", "127.0.0.1:"+port)
-		if tcpErr == nil {
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		pc, udpErr := net.ListenPacket("udp4", "127.0.0.1:"+port)
+		if udpErr == nil {
 			return pc, ln, port
 		}
-		_ = pc.Close()
+		_ = ln.Close()
 	}
-	t.Fatal("failed to bind matching UDP and TCP loopback port")
+	t.Fatal("failed to bind matching TCP and UDP loopback port")
 	return nil, nil, ""
 }
 

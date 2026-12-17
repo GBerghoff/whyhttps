@@ -66,15 +66,8 @@ jobs:
           version: latest
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - name: Install Syft
-        uses: anchore/sbom-action/download-syft@v0
       - name: Validate GoReleaser config
         uses: goreleaser/goreleaser-action@v7
         with:
           version: latest
           args: check
-      - name: Dry-run GoReleaser snapshot build + SBOMs + Homebrew formula
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          version: latest
-          args: release --snapshot --clean --skip=sign

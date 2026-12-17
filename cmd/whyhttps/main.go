@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/GBerghoff/whyhttps/internal/diag"
 	"github.com/GBerghoff/whyhttps/internal/probe"
@@ -124,7 +125,9 @@ Exit Codes:
 				if f.inputFile != "" {
 					return exitError{code: diag.ExitUsage, err: errors.New("no targets found in --input")}
 				}
-				_ = cmd.Help()
+				if !f.jsonOut {
+					printZeroArgQuickstart(cmd.ErrOrStderr())
+				}
 				return exitError{code: diag.ExitUsage, err: errors.New("missing target URL or host")}
 			}
 			if len(targets) > 1 || f.inputFile != "" {
@@ -133,6 +136,8 @@ Exit Codes:
 			return runDiagnostic(targets[0], f)
 		},
 	}
+
+	rootCmd.CompletionOptions.HiddenDefaultCmd = true
 
 	tuiCmd := &cobra.Command{
 		Use:   "tui <url-or-host[:port]>",
@@ -154,38 +159,44 @@ Exit Codes:
 	}
 
 	pf := rootCmd.PersistentFlags()
-	pf.BoolVar(&f.jsonOut, "json", false, "Output JSON")
+	pf.SortFlags = false
 	pf.BoolVarP(&f.shortOut, "short", "s", false, "Print a short 5-line summary")
+	pf.BoolVar(&f.jsonOut, "json", false, "Output JSON")
 	pf.BoolVar(&f.mdOut, "md", false, "Output Markdown")
 	pf.BoolVar(&f.tuiMode, "tui", false, "Open interactive terminal UI")
-	pf.StringVar(&f.compareURL, "compare", "", "Second URL/host to compare side by side")
-	pf.DurationVar(&f.timeout, "timeout", 10*time.Second, "Timeout per diagnostic stage")
-	pf.StringVarP(&f.method, "method", "X", "GET", "HTTP request method")
-	pf.StringArrayVarP(&f.headers, "header", "H", nil, "Extra HTTP request header ('Name: value')")
-	pf.StringVar(&f.origin, "origin", "", "Simulate CORS OPTIONS preflight from this Origin")
-	pf.StringVar(&f.corsMethod, "cors-method", "GET", "Access-Control-Request-Method for CORS preflight")
-	pf.StringArrayVar(&f.corsHeaders, "cors-headers", nil, "Access-Control-Request-Headers for CORS preflight")
-	pf.BoolVar(&f.corsCredentials, "cors-credentials", false, "Require Access-Control-Allow-Credentials: true")
-	pf.IntVar(&f.maxRedirects, "max-redirects", 10, "Maximum HTTP redirect hops to follow")
-	pf.BoolVar(&f.noRedirects, "no-redirects", false, "Do not follow HTTP 3xx redirects")
+	pf.StringVarP(&f.outputFile, "output", "o", "", "Write JSON report to file")
+	pf.BoolVar(&f.noColor, "no-color", false, "Disable ANSI color output")
+
 	pf.StringVar(&f.caCertFile, "cacert", "", "PEM CA bundle file to trust in addition to system roots")
 	pf.StringVar(&f.clientCertFile, "cert", "", "Client certificate PEM file for mTLS")
 	pf.StringVar(&f.clientKeyFile, "key", "", "Client private key PEM file for mTLS")
 	pf.StringVar(&f.sni, "sni", "", "Override TLS Server Name Indication (SNI)")
-	pf.StringVar(&f.resolveIP, "resolve", "", "Override DNS resolution with a specific IP address")
-	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days")
-	pf.BoolVarP(&f.ipv4Only, "ipv4", "4", false, "Resolve and probe IPv4 only")
-	pf.BoolVarP(&f.ipv6Only, "ipv6", "6", false, "Resolve and probe IPv6 only")
-	pf.StringVar(&f.proxyURL, "proxy", "", "Use explicit proxy URL (http://, https://, socks5://, socks5h://)")
-	pf.BoolVar(&f.noProxy, "no-proxy", false, "Ignore HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables")
 	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder or CRL for revocation status")
 	pf.BoolVar(&f.checkHTTP3, "http3", false, "Probe HTTP/3 (QUIC/UDP) reachability and ALPN")
 	pf.StringVar(&f.startTLS, "starttls", "", "Negotiate STARTTLS before TLS (auto, smtp, imap, postgres)")
-	pf.StringVarP(&f.outputFile, "output", "o", "", "Write JSON report to file")
+	pf.IntVar(&f.warnDays, "warn-days", 30, "Warn when leaf certificate expires within this many days")
+
+	pf.BoolVarP(&f.ipv4Only, "ipv4", "4", false, "Resolve and probe IPv4 only")
+	pf.BoolVarP(&f.ipv6Only, "ipv6", "6", false, "Resolve and probe IPv6 only")
+	pf.StringVar(&f.resolveIP, "resolve", "", "Override DNS resolution with a specific IP address")
+	pf.StringVar(&f.proxyURL, "proxy", "", "Use explicit proxy URL (http://, https://, socks5://, socks5h://)")
+	pf.BoolVar(&f.noProxy, "no-proxy", false, "Ignore HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables")
+	pf.StringVarP(&f.method, "method", "X", "GET", "HTTP request method")
+	pf.StringArrayVarP(&f.headers, "header", "H", nil, "Extra HTTP request header ('Name: value')")
+	pf.IntVar(&f.maxRedirects, "max-redirects", 10, "Maximum HTTP redirect hops to follow")
+	pf.BoolVar(&f.noRedirects, "no-redirects", false, "Do not follow HTTP 3xx redirects")
+	pf.DurationVar(&f.timeout, "timeout", 10*time.Second, "Timeout per diagnostic stage")
+	pf.StringVar(&f.origin, "origin", "", "Simulate CORS OPTIONS preflight from this Origin")
+	pf.StringVar(&f.corsMethod, "cors-method", "GET", "Access-Control-Request-Method for CORS preflight")
+	pf.StringArrayVar(&f.corsHeaders, "cors-headers", nil, "Access-Control-Request-Headers for CORS preflight")
+	pf.BoolVar(&f.corsCredentials, "cors-credentials", false, "Require Access-Control-Allow-Credentials: true")
+
+	pf.StringVar(&f.compareURL, "compare", "", "Second URL/host or snapshot file to compare side by side")
 	pf.StringVar(&f.inputFile, "input", "", "Read target URLs/hosts from file or '-' for stdin")
 	pf.IntVar(&f.concurrency, "concurrency", 5, "Max concurrent targets in batch mode")
-	pf.BoolVar(&f.noColor, "no-color", false, "Disable ANSI color output")
 	pf.BoolVarP(&f.showVersion, "version", "v", false, "Print version information")
+
+	installGroupedRootUsage(rootCmd)
 
 	rootCmd.AddCommand(tuiCmd, newDemoCmd(&f), versionCmd)
 	rootCmd.SetArgs(args)
@@ -539,4 +550,101 @@ func isTerminal(f *os.File) bool {
 		return false
 	}
 	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func printZeroArgQuickstart(w io.Writer) {
+	_, _ = fmt.Fprintln(w, `Usage:
+  whyhttps <url-or-host[:port]> [flags]
+
+Quickstart:
+  whyhttps https://api.example.com
+  whyhttps api.example.com:8443 --short
+  whyhttps https://api.example.com --compare https://staging.example.com
+  whyhttps demo
+
+Run 'whyhttps --help' for all flags, subcommands, and exit codes.`)
+}
+
+type flagGroup struct {
+	title string
+	names []string
+}
+
+var rootFlagGroups = []flagGroup{
+	{
+		title: "Output Flags",
+		names: []string{"short", "json", "md", "tui", "output", "no-color"},
+	},
+	{
+		title: "TLS & Protocol Flags",
+		names: []string{"cacert", "cert", "key", "sni", "ocsp", "http3", "starttls", "warn-days"},
+	},
+	{
+		title: "Network, HTTP & CORS Flags",
+		names: []string{
+			"ipv4", "ipv6", "resolve", "proxy", "no-proxy",
+			"method", "header", "max-redirects", "no-redirects", "timeout",
+			"origin", "cors-method", "cors-headers", "cors-credentials",
+		},
+	},
+	{
+		title: "Compare, Batch & General Flags",
+		names: []string{"compare", "input", "concurrency", "help", "version"},
+	},
+}
+
+func installGroupedRootUsage(rootCmd *cobra.Command) {
+	defaultUsage := rootCmd.UsageFunc()
+	rootCmd.SetUsageFunc(func(cmd *cobra.Command) error {
+		if cmd != rootCmd {
+			return defaultUsage(cmd)
+		}
+		cmd.InitDefaultHelpFlag()
+		out := cmd.OutOrStdout()
+		_, _ = fmt.Fprintf(out, "Usage:\n  %s\n  %s [command]\n", cmd.UseLine(), cmd.CommandPath())
+		writeAvailableCommands(out, cmd.Commands())
+		writeGroupedFlags(out, cmd)
+		_, _ = fmt.Fprintf(out, "\nUse \"%s [command] --help\" for more information about a command.\n", cmd.CommandPath())
+		return nil
+	})
+}
+
+func writeAvailableCommands(out io.Writer, cmds []*cobra.Command) {
+	var avail []*cobra.Command
+	maxName := 0
+	for _, c := range cmds {
+		if c.IsAvailableCommand() || c.Name() == "help" {
+			avail = append(avail, c)
+			if len(c.Name()) > maxName {
+				maxName = len(c.Name())
+			}
+		}
+	}
+	if len(avail) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(out, "\nAvailable Commands:")
+	for _, c := range avail {
+		_, _ = fmt.Fprintf(out, "  %-*s  %s\n", maxName, c.Name(), c.Short)
+	}
+}
+
+func writeGroupedFlags(out io.Writer, cmd *cobra.Command) {
+	for _, grp := range rootFlagGroups {
+		fs := pflag.NewFlagSet(grp.title, pflag.ContinueOnError)
+		fs.SortFlags = false
+		for _, name := range grp.names {
+			if fl := lookupCommandFlag(cmd, name); fl != nil {
+				fs.AddFlag(fl)
+			}
+		}
+		_, _ = fmt.Fprintf(out, "\n%s:\n%s", grp.title, fs.FlagUsages())
+	}
+}
+
+func lookupCommandFlag(cmd *cobra.Command, name string) *pflag.Flag {
+	if fl := cmd.PersistentFlags().Lookup(name); fl != nil {
+		return fl
+	}
+	return cmd.Flags().Lookup(name)
 }

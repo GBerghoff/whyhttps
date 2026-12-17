@@ -14,11 +14,7 @@ func RenderMarkdown(r *diag.Report) string {
 	}
 	var b strings.Builder
 
-	targetLabel := r.Target.URL
-	if targetLabel == "" {
-		targetLabel = r.Target.Raw
-	}
-
+	targetLabel := firstNonEmptyStr(r.Target.URL, r.Target.Raw)
 	fmt.Fprintf(&b, "## whyhttps: `%s`\n\n", targetLabel)
 	fmt.Fprintf(&b, "**Verdict:** `%s` (exit `%d`, `%s`)\n\n", strings.ToUpper(r.Verdict), r.ExitCode, r.RootCauseCode)
 	fmt.Fprintf(&b, "- **Cause:** %s\n", r.RootCause)
@@ -26,147 +22,190 @@ func RenderMarkdown(r *diag.Report) string {
 		fmt.Fprintf(&b, "- **Fix:** %s\n", r.Remediation)
 	}
 
+	writeMDStagesTable(&b, r.Stages)
+	writeMDCertChain(&b, r.Stages.TLS)
+	writeMDTimings(&b, r.TimingsMs)
+	writeMDWarnings(&b, r.Warnings)
+
+	return b.String()
+}
+
+func writeMDStagesTable(b *strings.Builder, s diag.Stages) {
 	b.WriteString("\n### Stages\n\n")
 	b.WriteString("| Stage | Status | Details |\n")
 	b.WriteString("|---|---|---|\n")
-	if env := r.Stages.Env; env != nil {
-		detail := "proxy: none"
-		if env.ProxyActive {
-			detail = fmt.Sprintf("proxy: `%s` (%s)", env.ProxyURL, env.ProxyEnvVar)
-		} else if env.NoProxyMatched {
-			detail = fmt.Sprintf("bypassed by `NO_PROXY` (`%s`)", env.NoProxyRule)
-		}
-		if len(env.HostsMatches) > 0 {
-			detail += fmt.Sprintf("; hosts override: `%s -> %s`", env.HostsMatches[0].Host, env.HostsMatches[0].IP)
-		}
-		fmt.Fprintf(&b, "| Env | `%s` | %s |\n", env.Status, mdCell(detail))
+	if s.Env != nil {
+		fmt.Fprintf(b, "| Env | `%s` | %s |\n", s.Env.Status, mdCell(mdEnvDetail(s.Env)))
 	}
-	if d := r.Stages.DNS; d != nil {
-		detail := d.SkipReason
-		if d.Status == diag.StatusFail {
-			detail = fmt.Sprintf("%s: %s", d.ErrorKind, d.Error)
+	if s.DNS != nil {
+		fmt.Fprintf(b, "| DNS | `%s` | %s |\n", s.DNS.Status, mdCell(mdDNSDetail(s.DNS)))
+	}
+	if s.TCP != nil {
+		fmt.Fprintf(b, "| TCP | `%s` | %s |\n", s.TCP.Status, mdCell(mdTCPDetail(s.TCP)))
+	}
+	if s.TLS != nil {
+		fmt.Fprintf(b, "| TLS | `%s` | %s |\n", s.TLS.Status, mdCell(mdTLSDetail(s.TLS)))
+	}
+	if s.HTTP != nil {
+		fmt.Fprintf(b, "| HTTP | `%s` | %s |\n", s.HTTP.Status, mdCell(mdHTTPDetail(s.HTTP)))
+	}
+	if s.HTTP3 != nil && s.HTTP3.Enabled {
+		fmt.Fprintf(b, "| HTTP/3 | `%s` | %s |\n", s.HTTP3.Status, mdCell(mdHTTP3Detail(s.HTTP3)))
+	}
+	if s.CORS != nil && s.CORS.Enabled {
+		fmt.Fprintf(b, "| CORS | `%s` | %s |\n", s.CORS.Status, mdCell(mdCORSDetail(s.CORS)))
+	}
+}
+
+func mdEnvDetail(env *diag.EnvStage) string {
+	detail := "proxy: none"
+	if env.ProxyActive {
+		detail = fmt.Sprintf("proxy: `%s` (%s)", env.ProxyURL, env.ProxyEnvVar)
+	} else if env.NoProxyMatched {
+		detail = fmt.Sprintf("bypassed by `NO_PROXY` (`%s`)", env.NoProxyRule)
+	}
+	if len(env.HostsMatches) > 0 {
+		detail += fmt.Sprintf("; hosts override: `%s -> %s`", env.HostsMatches[0].Host, env.HostsMatches[0].IP)
+	}
+	return detail
+}
+
+func mdDNSDetail(d *diag.DNSStage) string {
+	if d.Status == diag.StatusFail {
+		return fmt.Sprintf("%s: %s", d.ErrorKind, d.Error)
+	}
+	ips := make([]string, 0, len(d.IPv4)+len(d.IPv6))
+	ips = append(ips, d.IPv4...)
+	ips = append(ips, d.IPv6...)
+	if len(ips) > 0 {
+		return strings.Join(ips, ", ")
+	}
+	return d.SkipReason
+}
+
+func mdTCPDetail(tcp *diag.TCPStage) string {
+	if tcp.Status == diag.StatusFail {
+		return fmt.Sprintf("%s: %s", tcp.ErrorKind, tcp.Error)
+	}
+	if tcp.ConnectedIP == "" {
+		return "-"
+	}
+	detail := fmt.Sprintf("%s (%s)", tcp.ConnectedIP, tcp.ConnectedFamily)
+	if tcp.IPv6Blackhole {
+		detail += "; IPv6 blackhole"
+	}
+	return detail
+}
+
+func mdTLSDetail(tls *diag.TLSStage) string {
+	detail := tls.SkipReason
+	if tls.StartTLSProtocol != "" {
+		if detail != "" {
+			detail = "STARTTLS=" + tls.StartTLSProtocol + "; " + detail
 		} else {
-			ips := append(append([]string{}, d.IPv4...), d.IPv6...)
-			if len(ips) > 0 {
-				detail = strings.Join(ips, ", ")
-			}
+			detail = "STARTTLS=" + tls.StartTLSProtocol
 		}
-		fmt.Fprintf(&b, "| DNS | `%s` | %s |\n", d.Status, mdCell(detail))
 	}
-	if tcp := r.Stages.TCP; tcp != nil {
-		detail := "-"
-		if tcp.Status == diag.StatusFail {
-			detail = fmt.Sprintf("%s: %s", tcp.ErrorKind, tcp.Error)
-		} else if tcp.ConnectedIP != "" {
-			detail = fmt.Sprintf("%s (%s)", tcp.ConnectedIP, tcp.ConnectedFamily)
-			if tcp.IPv6Blackhole {
-				detail += "; IPv6 blackhole"
-			}
-		}
-		fmt.Fprintf(&b, "| TCP | `%s` | %s |\n", tcp.Status, mdCell(detail))
+	if tls.Skipped {
+		return detail
 	}
-	if tls := r.Stages.TLS; tls != nil {
-		detail := tls.SkipReason
+	if tls.Version != "" {
+		verStr := fmt.Sprintf("%s (%s, verified=%v)", tls.Version, orNone(tls.ALPN), tls.Verified)
 		if tls.StartTLSProtocol != "" {
-			prefix := "STARTTLS=" + tls.StartTLSProtocol
-			if detail != "" {
-				detail = prefix + "; " + detail
-			} else {
-				detail = prefix
-			}
+			detail = "STARTTLS=" + tls.StartTLSProtocol + "; " + verStr
+		} else {
+			detail = verStr
 		}
-		if !tls.Skipped {
-			if tls.Version != "" {
-				verStr := fmt.Sprintf("%s (%s, verified=%v)", tls.Version, orNone(tls.ALPN), tls.Verified)
-				if tls.StartTLSProtocol != "" {
-					detail = "STARTTLS=" + tls.StartTLSProtocol + "; " + verStr
-				} else {
-					detail = verStr
-				}
-			}
-			if tls.ErrorKind != "" {
-				detail += "; " + tls.ErrorKind
-			}
-			if tls.OCSP != nil && tls.OCSP.Checked {
-				method := strings.ToUpper(tls.OCSP.Method)
-				if method == "" {
-					method = "OCSP"
-				}
-				detail += "; " + method + "=" + tls.OCSP.Status
-			}
-			if tls.CorporateMITM != nil && tls.CorporateMITM.Detected {
-				detail += fmt.Sprintf("; corporate MITM (%s, trusted=%v)", tls.CorporateMITM.Vendor, tls.CorporateMITM.Trusted)
-			}
-		}
-		fmt.Fprintf(&b, "| TLS | `%s` | %s |\n", tls.Status, mdCell(detail))
 	}
-	if h := r.Stages.HTTP; h != nil {
-		detail := h.SkipReason
-		if !h.Skipped {
-			if h.StatusCode > 0 {
-				detail = fmt.Sprintf("%s (%s)", h.HTTPStatus, h.Protocol)
-				if h.ProbedInsecure {
-					detail += " [probed insecure]"
-				}
-				if h.WAFDetected {
-					detail += "; WAF=" + h.WAFVendor
-				}
-				if h.HTTP3Advertised {
-					detail += "; Alt-Svc h3 advertised"
-				}
-			} else if h.ErrorKind != "" {
-				detail = fmt.Sprintf("%s: %s", h.ErrorKind, h.Error)
-			}
-		}
-		fmt.Fprintf(&b, "| HTTP | `%s` | %s |\n", h.Status, mdCell(detail))
+	if tls.ErrorKind != "" {
+		detail += "; " + tls.ErrorKind
 	}
-	if h3 := r.Stages.HTTP3; h3 != nil && h3.Enabled {
-		detail := h3.SkipReason
-		if !h3.Skipped {
-			if h3.StatusCode > 0 {
-				detail = fmt.Sprintf("%s (%s, alpn=%s, quic=%.1fms)", h3.HTTPStatus, h3.Protocol, h3.ALPN, h3.QUICMs)
-			} else if h3.ErrorKind != "" {
-				detail = fmt.Sprintf("%s: %s", h3.ErrorKind, h3.Error)
-			}
+	if tls.OCSP != nil && tls.OCSP.Checked {
+		method := strings.ToUpper(tls.OCSP.Method)
+		if method == "" {
+			method = "OCSP"
 		}
-		fmt.Fprintf(&b, "| HTTP/3 | `%s` | %s |\n", h3.Status, mdCell(detail))
+		detail += "; " + method + "=" + tls.OCSP.Status
 	}
-	if c := r.Stages.CORS; c != nil && c.Enabled {
-		detail := fmt.Sprintf("HTTP %d, ACAO=`%s`", c.StatusCode, c.AllowOrigin)
-		if !c.Passed {
-			detail = fmt.Sprintf("%s: %s", c.FailureCode, c.FailureReason)
-		}
-		fmt.Fprintf(&b, "| CORS | `%s` | %s |\n", c.Status, mdCell(detail))
+	if tls.CorporateMITM != nil && tls.CorporateMITM.Detected {
+		detail += fmt.Sprintf("; corporate MITM (%s, trusted=%v)", tls.CorporateMITM.Vendor, tls.CorporateMITM.Trusted)
 	}
+	return detail
+}
 
-	if r.Stages.TLS != nil && len(r.Stages.TLS.Certificates) > 0 {
-		b.WriteString("\n### Certificate Chain\n\n")
-		b.WriteString("| # | Role | Subject | Issuer | Expires |\n")
-		b.WriteString("|---|---|---|---|---|\n")
-		for _, c := range r.Stages.TLS.Certificates {
-			name := c.CommonName
-			if name == "" {
-				name = c.Subject
-			}
-			exp := fmt.Sprintf("%s (%dd)", c.NotAfter.UTC().Format("2006-01-02"), c.DaysRemaining)
-			fmt.Fprintf(&b, "| %d | %s | `%s` | `%s` | %s |\n", c.Index, c.Role, mdCell(name), mdCell(c.Issuer), exp)
-		}
+func mdHTTPDetail(h *diag.HTTPStage) string {
+	if h.Skipped {
+		return h.SkipReason
 	}
+	if h.StatusCode > 0 {
+		detail := fmt.Sprintf("%s (%s)", h.HTTPStatus, h.Protocol)
+		if h.ProbedInsecure {
+			detail += " [probed insecure]"
+		}
+		if h.WAFDetected {
+			detail += "; WAF=" + h.WAFVendor
+		}
+		if h.HTTP3Advertised {
+			detail += "; Alt-Svc h3 advertised"
+		}
+		return detail
+	}
+	if h.ErrorKind != "" {
+		return fmt.Sprintf("%s: %s", h.ErrorKind, h.Error)
+	}
+	return h.SkipReason
+}
 
+func mdHTTP3Detail(h3 *diag.HTTP3Stage) string {
+	if h3.Skipped {
+		return h3.SkipReason
+	}
+	if h3.StatusCode > 0 {
+		return fmt.Sprintf("%s (%s, alpn=%s, quic=%.1fms)", h3.HTTPStatus, h3.Protocol, h3.ALPN, h3.QUICMs)
+	}
+	if h3.ErrorKind != "" {
+		return fmt.Sprintf("%s: %s", h3.ErrorKind, h3.Error)
+	}
+	return h3.SkipReason
+}
+
+func mdCORSDetail(c *diag.CORSStage) string {
+	if !c.Passed {
+		return fmt.Sprintf("%s: %s", c.FailureCode, c.FailureReason)
+	}
+	return fmt.Sprintf("HTTP %d, ACAO=`%s`", c.StatusCode, c.AllowOrigin)
+}
+
+func writeMDCertChain(b *strings.Builder, tls *diag.TLSStage) {
+	if tls == nil || len(tls.Certificates) == 0 {
+		return
+	}
+	b.WriteString("\n### Certificate Chain\n\n")
+	b.WriteString("| # | Role | Subject | Issuer | Expires |\n")
+	b.WriteString("|---|---|---|---|---|\n")
+	for _, c := range tls.Certificates {
+		name := firstNonEmptyStr(c.CommonName, c.Subject)
+		exp := fmt.Sprintf("%s (%dd)", c.NotAfter.UTC().Format("2006-01-02"), c.DaysRemaining)
+		fmt.Fprintf(b, "| %d | %s | `%s` | `%s` | %s |\n", c.Index, c.Role, mdCell(name), mdCell(c.Issuer), exp)
+	}
+}
+
+func writeMDTimings(b *strings.Builder, t diag.TimingsMs) {
 	b.WriteString("\n### Timings\n\n")
 	b.WriteString("| DNS | TCP | TLS | TTFB | Transfer | Total |\n")
 	b.WriteString("|---:|---:|---:|---:|---:|---:|\n")
-	fmt.Fprintf(&b, "| %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms |\n",
-		r.TimingsMs.DNS, r.TimingsMs.TCP, r.TimingsMs.TLS, r.TimingsMs.TTFB, r.TimingsMs.Transfer, r.TimingsMs.Total)
+	fmt.Fprintf(b, "| %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.1f ms |\n",
+		t.DNS, t.TCP, t.TLS, t.TTFB, t.Transfer, t.Total)
+}
 
-	if len(r.Warnings) > 0 {
-		b.WriteString("\n### Warnings\n\n")
-		for _, w := range r.Warnings {
-			fmt.Fprintf(&b, "- `[%s]` %s\n", w.Stage, w.Message)
-		}
+func writeMDWarnings(b *strings.Builder, warnings []diag.Warning) {
+	if len(warnings) == 0 {
+		return
 	}
-
-	return b.String()
+	b.WriteString("\n### Warnings\n\n")
+	for _, w := range warnings {
+		fmt.Fprintf(b, "- `[%s]` %s\n", w.Stage, w.Message)
+	}
 }
 
 // RenderCompareMarkdown formats a two-target comparison as Markdown.
