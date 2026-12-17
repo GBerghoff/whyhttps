@@ -181,7 +181,7 @@ func TestCLIExitCodesAndOutputModes(t *testing.T) {
 		t.Fatalf("non-tty tui exit=%d, want 2", code)
 	}
 
-	// Exit 3: DNS failure (deterministic invalid --resolve)
+	// Exit 3: DNS failure (invalid --resolve IP)
 	code, _ = runCLI(t, bin, "https://example.invalid", "--resolve", "not-an-ip", "--no-proxy")
 	if code != diag.ExitDNS {
 		t.Fatalf("dns exit=%d, want 3", code)

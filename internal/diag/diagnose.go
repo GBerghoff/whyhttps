@@ -7,7 +7,7 @@ import (
 
 const defaultWarnDays = 30
 
-// Synthesize evaluates all stages in causal order and populates Verdict, ExitCode,
+// Synthesize picks the earliest failing stage and populates Verdict, ExitCode,
 // RootCauseCode, RootCause, Remediation, and Warnings.
 func Synthesize(r *Report) {
 	if r == nil {
@@ -40,7 +40,7 @@ func Synthesize(r *Report) {
 	collectCORSWarnings(r)
 	collectHTTP3Warnings(r)
 
-	// Evaluate primary failure in strict causal order: DNS -> TCP -> TLS -> HTTP -> CORS.
+	// Check stages in connection order: DNS -> TCP -> TLS -> HTTP -> CORS.
 	if r.Stages.DNS != nil && r.Stages.DNS.Status == StatusFail {
 		applyDNSFailure(r)
 		return

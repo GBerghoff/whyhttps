@@ -1,4 +1,4 @@
-// Package diag defines the diagnostic report model, semantic exit codes, and causal synthesis.
+// Package diag holds diagnostic report types, exit codes, and failure classification.
 package diag
 
 import "time"
@@ -6,7 +6,7 @@ import "time"
 // SchemaVersion identifies the JSON output contract version.
 const SchemaVersion = "1"
 
-// Semantic exit codes returned by whyhttps.
+// Exit codes returned by whyhttps.
 const (
 	ExitOK      = 0 // Healthy, no warnings
 	ExitWarn    = 1 // Reachable and verified, with warnings

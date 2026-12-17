@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Compare computes a structured difference table between primary and secondary diagnostic reports.
+// Compare builds a field-by-field diff between primary and secondary reports.
 func Compare(primary, secondary *Report) *CompareReport {
 	items := []CompareDiffItem{
 		diffItem("Verdict", reportVerdict(primary), reportVerdict(secondary)),

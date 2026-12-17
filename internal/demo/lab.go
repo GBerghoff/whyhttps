@@ -1,4 +1,4 @@
-// Package demo provides an ephemeral, offline loopback lab covering common HTTPS failures.
+// Package demo runs local loopback HTTPS servers covering common TLS and HTTP failures.
 package demo
 
 import (
@@ -47,7 +47,7 @@ type DemoShowcase struct {
 	Compare *diag.CompareReport
 }
 
-// Lab runs self-contained loopback HTTPS, AIA, and OCSP servers backed by ephemeral ECDSA PKI.
+// Lab runs local loopback HTTPS, AIA, and OCSP servers backed by an in-memory ECDSA PKI.
 type Lab struct {
 	RootCert         *x509.Certificate
 	RootKey          *ecdsa.PrivateKey
@@ -67,7 +67,7 @@ type Lab struct {
 	scenarios []Scenario
 }
 
-// NewLab generates ephemeral PKI and starts all demo loopback servers on 127.0.0.1:0.
+// NewLab builds a temporary PKI and starts all demo servers on 127.0.0.1:0.
 func NewLab() (*Lab, error) {
 	lab := &Lab{}
 	ok := false

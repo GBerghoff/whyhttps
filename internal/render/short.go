@@ -8,7 +8,7 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/ui"
 )
 
-// RenderShort formats a compact 4-5 line causal verdict for quick terminal checks.
+// RenderShort formats a 4-5 line summary for terminal checks.
 func RenderShort(r *diag.Report, noColor bool) string {
 	if r == nil {
 		return ""

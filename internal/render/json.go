@@ -7,7 +7,7 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/diag"
 )
 
-// JSON encodes v with deterministic 2-space indentation and HTML escaping disabled.
+// JSON encodes v with 2-space indentation and HTML escaping disabled.
 func JSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -29,7 +29,7 @@ func RenderCompareJSON(cmp *diag.CompareReport) ([]byte, error) {
 	return JSON(cmp)
 }
 
-// RenderBatchJSON encodes batch results as a deterministic JSON array.
+// RenderBatchJSON encodes batch results as a JSON array.
 func RenderBatchJSON(batch *diag.BatchReport) ([]byte, error) {
 	if batch == nil || batch.Results == nil {
 		return JSON([]*diag.Report{})

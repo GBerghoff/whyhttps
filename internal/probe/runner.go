@@ -8,7 +8,7 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/target"
 )
 
-// Run executes the complete diagnostic pipeline for rawTarget and returns a synthesized Report.
+// Run probes rawTarget across all stages and returns a Report.
 func Run(ctx context.Context, rawTarget string, opts Options) *diag.Report {
 	opts = opts.withDefaults()
 	totalStart := time.Now()

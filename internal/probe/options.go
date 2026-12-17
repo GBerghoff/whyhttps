@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Resolver abstracts DNS lookups for deterministic offline testing.
+// Resolver wraps DNS lookups so tests can run offline.
 type Resolver interface {
 	LookupCNAME(ctx context.Context, host string) (string, error)
 	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)

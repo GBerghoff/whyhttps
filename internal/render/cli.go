@@ -10,7 +10,7 @@ import (
 	"github.com/GBerghoff/whyhttps/internal/ui"
 )
 
-// RenderCLI formats a complete human-readable diagnostic report.
+// RenderCLI formats a terminal diagnostic report.
 func RenderCLI(r *diag.Report, noColor bool) string {
 	if r == nil {
 		return ""

@@ -80,11 +80,10 @@ func execute(args []string) int {
 
 	rootCmd := &cobra.Command{
 		Use:   "whyhttps <url-or-host[:port]>",
-		Short: "Diagnose why an HTTPS or HTTP endpoint is failing, stalling, or misbehaving",
-		Long: `whyhttps diagnoses HTTPS, HTTP, HTTP/3, and STARTTLS endpoints in a single pass
-across local overrides, DNS/Happy-Eyeballs IPv4 vs IPv6, TCP/proxy tunneling,
-TLS and X.509 chain presentation, optional OCSP/CRL revocation, HTTP redirects,
-and CORS preflight rules.
+		Short: "Find out why an HTTPS or HTTP endpoint is failing or slow",
+		Long: `Check HTTPS, HTTP, HTTP/3, and STARTTLS endpoints across local hosts/proxy/CA
+env vars, DNS, IPv4 vs IPv6 reachability, TLS certificate chains, OCSP/CRL
+revocation, HTTP redirects, and CORS preflight headers.
 
 Examples:
   whyhttps https://api.example.com
@@ -155,10 +154,10 @@ Exit Codes:
 	}
 
 	pf := rootCmd.PersistentFlags()
-	pf.BoolVar(&f.jsonOut, "json", false, "Output deterministic JSON report")
-	pf.BoolVarP(&f.shortOut, "short", "s", false, "Output a compact 4-5 line causal verdict")
-	pf.BoolVar(&f.mdOut, "md", false, "Output GitHub-flavored Markdown report")
-	pf.BoolVar(&f.tuiMode, "tui", false, "Open the interactive terminal UI inspector")
+	pf.BoolVar(&f.jsonOut, "json", false, "Output JSON")
+	pf.BoolVarP(&f.shortOut, "short", "s", false, "Print a short 5-line summary")
+	pf.BoolVar(&f.mdOut, "md", false, "Output Markdown")
+	pf.BoolVar(&f.tuiMode, "tui", false, "Open interactive terminal UI")
 	pf.StringVar(&f.compareURL, "compare", "", "Second URL/host to compare side by side")
 	pf.DurationVar(&f.timeout, "timeout", 10*time.Second, "Timeout per diagnostic stage")
 	pf.StringVarP(&f.method, "method", "X", "GET", "HTTP request method")
@@ -182,7 +181,7 @@ Exit Codes:
 	pf.BoolVar(&f.checkOCSP, "ocsp", false, "Query leaf certificate OCSP responder or CRL for revocation status")
 	pf.BoolVar(&f.checkHTTP3, "http3", false, "Probe HTTP/3 (QUIC/UDP) reachability and ALPN")
 	pf.StringVar(&f.startTLS, "starttls", "", "Negotiate STARTTLS before TLS (auto, smtp, imap, postgres)")
-	pf.StringVarP(&f.outputFile, "output", "o", "", "Save JSON diagnostic report to file (0600 permissions)")
+	pf.StringVarP(&f.outputFile, "output", "o", "", "Write JSON report to file")
 	pf.StringVar(&f.inputFile, "input", "", "Read target URLs/hosts from file or '-' for stdin")
 	pf.IntVar(&f.concurrency, "concurrency", 5, "Max concurrent targets in batch mode")
 	pf.BoolVar(&f.noColor, "no-color", false, "Disable ANSI color output")

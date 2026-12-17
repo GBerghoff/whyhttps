@@ -25,8 +25,8 @@ func newDemoCmd(f *cliFlags) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "demo [scenario]",
-		Short: "Run a self-contained offline diagnostic lab across 9 real loopback scenarios",
-		Long: `Starts an ephemeral in-memory PKI and 9 loopback HTTPS endpoints covering
+		Short: "Run 9 local loopback failure scenarios",
+		Long: `Starts temporary local HTTPS servers covering healthy TLS 1.3 + HTTP/2,
 healthy TLS 1.3 + HTTP/2, missing intermediate (with working AIA URL), expired cert,
 wrong SAN, mTLS, redirect loop, broken CORS preflight, OCSP revocation, and
 corporate TLS MITM interception.
@@ -247,7 +247,7 @@ func renderDemoCLI(showcase *demo.DemoShowcase, noColor bool) string {
 	th := ui.NewTheme(noColor)
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "%s  offline diagnostic lab (%d loopback scenarios)\n\n",
+	fmt.Fprintf(&b, "%s  local test scenarios (%d loopback endpoints)\n\n",
 		th.Title.Render("whyhttps demo"), len(showcase.Results))
 	fmt.Fprintf(&b, "  %-22s %-14s %-28s %8s  %s\n", "SCENARIO", "VERDICT", "CODE", "TOTAL", "CAUSE")
 	fmt.Fprintf(&b, "  %s\n", th.Divider.Render(strings.Repeat("-", 104)))

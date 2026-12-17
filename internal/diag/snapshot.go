@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// SaveJSON writes v as deterministic indented JSON with restricted 0600 file permissions.
+// SaveJSON writes v as indented JSON with 0600 permissions.
 func SaveJSON(path string, v any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

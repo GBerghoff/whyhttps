@@ -11,7 +11,7 @@ inputs:
     description: "One or more URLs, hosts, or saved whyhttps JSON snapshot files (whitespace or newline separated)"
     required: true
   version:
-    description: "Release version tag (e.g. v0.3.0), 'latest', or 'source' to build from the current repository"
+    description: "Release tag (e.g. v0.1.0), 'latest', or 'source' to build from the current checkout"
     required: false
     default: "latest"
   args:
